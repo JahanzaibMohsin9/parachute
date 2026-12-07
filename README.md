@@ -4,11 +4,14 @@
 
 **[Try it on devnet →](https://parachute-seven.vercel.app)** No wallet setup needed: tap **Try it free in 30 seconds** (an in-browser burner wallet, funded with 100 test USDC and a little devnet SOL), then **Protect**.
 
+**[Watch the 3-minute demo →](https://youtu.be/xQjngR_6MAM)** The live app, and a real payout filmed as it happened.
+
 | | |
 |---|---|
 | Track | Perps & Prediction Markets (Solana hackathon, Dec 2026) |
 | Status | Live on devnet: program [`E7qgcz…FxJf`](https://explorer.solana.com/address/E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf?cluster=devnet), web app on Vercel, keeper paying touches against real Pyth prices (a scheduled sweep, [below](#the-keeper)) |
-| Proof | 4 covers paid out automatically on real SOL price moves, each within ~5 seconds of the Pyth update ([below](#proof-it-works)) |
+| Demo video | [youtu.be/xQjngR_6MAM](https://youtu.be/xQjngR_6MAM) (2:49) |
+| Proof | 5 covers paid out automatically on real SOL price moves, most within ~5–6 seconds of the Pyth update ([below](#proof-it-works)) |
 | Tests | 34 passing: 12 Rust unit tests, 9 SDK tests, 13 end-to-end tests against the compiled program |
 | Stack | Anchor 1.2.2 (SBPF v3), Pyth Solana Receiver 2.0, ed25519 precompile, TypeScript SDK, Next.js 16 |
 
@@ -78,7 +81,7 @@ The quote server signs each quote. The program verifies that signature with Sola
 
 ## Proof it works
 
-These policies were paid by the keeper on devnet on 6 Dec 2026, against real SOL/USD prices from Pyth, with no claim filed. Each link is the payout transaction.
+These policies were paid by the keeper on devnet on 6 and 7 Dec 2026, against real SOL/USD prices from Pyth, with no claim filed. Each link is the payout transaction.
 
 | Policy | Cover | Pyth price at touch | Paid | Payout transaction |
 |---|---|---|---|---|
@@ -86,10 +89,11 @@ These policies were paid by the keeper on devnet on 6 Dec 2026, against real SOL
 | [`B9R7Xo…`](https://explorer.solana.com/address/B9R7XofyDS4X2zgihfLNj4SSmch3qJwtvSJ3E6GSEE4U?cluster=devnet) | $10 if SOL ≤ $61.4506 (premium $6.02) | $61.4339 | $10 USDC | [2t6U63…](https://explorer.solana.com/tx/2t6U63P63XmTcX2ce96aRMRZuNuGWoHdsdNEmfNcAjggPVhzGMT74DDDJym9AWgFFd8ZAKsRveSPUCQQi2jzqe4J?cluster=devnet) |
 | [`BDN2yW…`](https://explorer.solana.com/address/BDN2yWPLfUnAXHY9Fdc2BQum2w6j3MTao1TZMrFMfTQz?cluster=devnet) | $20 if SOL ≤ $60.78 (premium $11.06), bought in the web app | $60.74 | $20 USDC | [pWZ73e…](https://explorer.solana.com/tx/pWZ73e9VeCx1gzDxSbkCPrp1fj2Zog2VM7C5kkXbq4nZMjuTLfch32QioTQ3gbZpbMfMnTiRzBhvjnhWPncYC6y?cluster=devnet) |
 | [`CMFyUk…`](https://explorer.solana.com/address/CMFyUkcuhB4JtqHrWE1iRLebs3hgex8BEH5q1fUXfY8q?cluster=devnet) | $20 if SOL ≤ $60.82 (premium $12.46), bought in the web app | $60.74 | $20 USDC | [2Rs5zE…](https://explorer.solana.com/tx/2Rs5zEYjG3FpqeUYAdBzwkaPwrxxt7aFYsvV9bfWpBh1scrSNUD2uMXwmH62ZFZJrAbWnSkQdcMXcP38tTfXAG51?cluster=devnet) |
+| [`7K9ayR…`](https://explorer.solana.com/address/7K9ayRCLzGdwzxMX86Ts7rnM3VzdSAeSy6wvGFNxZyV5?cluster=devnet) | $10 if SOL ≤ $60.30 within 1 hour (premium $5.66), bought in the web app, [filmed](https://youtu.be/xQjngR_6MAM?t=80) | $60.2952 | $10 USDC | [4Y6ua5…](https://explorer.solana.com/tx/4Y6ua54NvzKDfyQ3dvUm9suAPfT1vzAWivUxbh5uQHJVgtjbEEYPqgnNCYkbQ8RXnpcLYBDo5VejJz3VuUSGR766?cluster=devnet) |
 
 After the `BDN2yW…` payout, the app showed the policy as **Paid at $60.74** and the trader's balance as $108.94 ($100 − $11.06 premium + $20 payout). The keeper also expired finished covers after their grace period, and after a restart it re-checked every second of a 30-minute gap (1,804 prices, none missing).
 
-These are demo setups: the covers were bought about 0.6% from the price so that a payout would happen while testing, which is why the premiums are high (a touch was likely). Devnet runs with a 0.5% minimum distance for this reason; the default is 1%. The live app lists every payout as it happens, with its transaction, under **Recent payouts**.
+These are demo setups: the covers were bought 0.6–1% from the price so that a payout would happen while testing, which is why the premiums are high (a touch was likely). Devnet runs with a 0.5% minimum distance for this reason; the default is 1%. The live app lists every payout as it happens, with its transaction, under **Recent payouts**.
 
 To check any policy yourself: `npx tsx scripts/show-policy.ts <policy> [payout tx]`. To see the deployed program refuse out-of-bounds admin settings (simulated, nothing sent): `npx tsx scripts/check-bounds.ts`.
 
