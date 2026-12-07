@@ -1,22 +1,20 @@
 "use client";
 
-import {
-  useEffect,
-  useMemo,
-  useState } from "react";
-import { useAnchorWallet,
-  useConnection } from "@solana/wallet-adapter-react";
-import { PublicKey } from "@solana/web3.js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useAnchorWallet, useConnection } from "@solana/wallet-adapter-react";
+import { useWalletModal } from "@solana/wallet-adapter-react-ui";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   USDC_DECIMALS,
   configPda,
   estimateLiquidationPrice,
+  policyPda,
   quoteFromJson,
   type QuoteJson,
 } from "@parachute/sdk";
 import { buildBuyCoverTxs, signAndSendInOrder } from "@parachute/sdk/pyth";
-import { pct, priceUrl, usd } from "@/lib/env";
+import { CLUSTER, explorerAddr, explorerTx, pct, priceUrl, usd } from "@/lib/env";
 import type { LivePrice, ProtocolState } from "@/lib/hooks";
 import { TxSteps, friendlyError, type Step } from "./TxSteps";
 
@@ -31,8 +29,19 @@ interface QuoteResponse {
   spot: number;
   probability: number;
   fairUsd: number;
+  floorUsd?: number;
   premiumUsd: number;
   error?: string;
+}
+
+interface Bought {
+  policy: PublicKey;
+  sig?: string;
+  side: Side;
+  trigger: number;
+  payout: number;
+  premium: number;
+  expiry: number;
 }
 
 const DURATIONS = [
@@ -42,19 +51,33 @@ const DURATIONS = [
   { label: "3 days", secs: 3 * 24 * 3_600 },
 ];
 
+/** Enough SOL for the purchase's fees and the rent it holds briefly (most comes back in the same flow). */
+const MIN_SOL_TO_BUY = 0.016 * LAMPORTS_PER_SOL;
+const MAX_LEVERAGE = 100;
+
+/** "1,234.5", "$150", "10x" → number; anything else → NaN. */
+const parseNum = (s: string) => (s.trim() === "" ? NaN : Number(s.replace(/[,$x\s]/gi, "")));
+
 export function Protect({
   price,
   protocol,
   usdcBalance,
+  solBalance,
   onBought,
+  onFaucet,
+  faucetBusy,
 }: {
   price: LivePrice | null;
   protocol: ProtocolState | null;
   usdcBalance: bigint | null;
+  solBalance: number | null;
   onBought: () => void;
+  onFaucet?: () => void;
+  faucetBusy?: boolean;
 }) {
   const { connection } = useConnection();
   const wallet = useAnchorWallet();
+  const { setVisible: openWalletModal } = useWalletModal();
 
   const [side, setSide] = useState<Side>("long");
   const [entry, setEntry] = useState("");
@@ -69,26 +92,52 @@ export function Protect({
   const [steps, setSteps] = useState<Step[]>([]);
   const [txErr, setTxErr] = useState<string | null>(null);
   const [requote, setRequote] = useState(0);
+  const [bought, setBought] = useState<Bought | null>(null);
 
-  // Default the entry to the live price once.
+  // Default the entry to the live price once; after that the field is the user's, even when empty.
+  const entrySeeded = useRef(false);
   useEffect(() => {
-    if (!entry && price) setEntry(price.price.toFixed(2));
-  }, [price, entry]);
+    if (!entrySeeded.current && price) {
+      entrySeeded.current = true;
+      setEntry(price.price.toFixed(2));
+    }
+  }, [price]);
+
+  const entryNum = parseNum(entry);
+  const levNum = parseNum(leverage);
+  const liqNum = parseNum(liqOverride);
+  const payoutNum = parseNum(payout);
+  const maxPayout = protocol ? Number(protocol.config.maxPayout) / 10 ** USDC_DECIMALS : null;
 
   const estimatedLiq = useMemo(() => {
-    const e = Number(entry);
-    const l = Number(leverage);
-    if (!(e > 0 && l >= 1)) return null;
-    try {
-      return estimateLiquidationPrice(e, l, side);
-    } catch {
-      return null;
-    }
-  }, [entry, leverage, side]);
+    if (!(entryNum > 0 && levNum >= 1 && levNum <= MAX_LEVERAGE)) return null;
+    return estimateLiquidationPrice(entryNum, levNum, side);
+  }, [entryNum, levNum, side]);
 
-  const trigger = liqOverride ? Number(liqOverride) : estimatedLiq;
+  // The first thing wrong with the form, in words; nothing is quoted until it's fixed.
+  const inputErr = useMemo(() => {
+    if (liqOverride.trim()) {
+      if (!(liqNum > 0)) return "Enter the liquidation price as a number, e.g. 135.20.";
+    } else {
+      if (!(entryNum > 0)) return "Enter your entry price.";
+      if (!(levNum >= 1 && levNum <= MAX_LEVERAGE)) return `Leverage must be between 1x and ${MAX_LEVERAGE}x.`;
+    }
+    if (!(payoutNum >= 1)) return "The payout must be at least $1.";
+    if (maxPayout !== null && payoutNum > maxPayout) return `The payout is capped at ${usd(maxPayout, 0)} per policy.`;
+    return null;
+  }, [liqOverride, liqNum, entryNum, levNum, payoutNum, maxPayout]);
+
+  const trigger = inputErr ? null : liqOverride.trim() ? liqNum : estimatedLiq;
   const distance = price && trigger ? (trigger - price.price) / price.price : null;
-  const maxPayout = protocol ? Number(protocol.config.maxPayout) / 10 ** USDC_DECIMALS : null;
+  const wrongSide =
+    price && trigger
+      ? side === "long" && trigger >= price.price
+        ? `For a long, the liquidation price is below SOL's price (${usd(price.price)}).`
+        : side === "short" && trigger <= price.price
+          ? `For a short, the liquidation price is above SOL's price (${usd(price.price)}).`
+          : null
+      : null;
+  const formErr = inputErr ?? wrongSide;
 
   // Re-quote (debounced) whenever the inputs change. Depends on whether the
   // protocol has loaded, not on the object, which is refetched every 10s.
@@ -97,7 +146,8 @@ export function Protect({
     if (busy) return;
     setQuote(null);
     setQuoteErr(null);
-    if (!trigger || !(Number(payout) >= 1) || !ready) return;
+    if (!trigger || formErr || !ready) return;
+    let stale = false;
     const id = setTimeout(async () => {
       try {
         const r = await fetch("/api/quote", {
@@ -107,20 +157,24 @@ export function Protect({
             buyer: wallet?.publicKey.toBase58(),
             side,
             triggerPrice: Number(trigger.toFixed(4)),
-            payoutUsd: Number(payout),
+            payoutUsd: payoutNum,
             durationSecs: duration,
           }),
         });
         const j: QuoteResponse = await r.json();
+        if (stale) return;
         if (!r.ok || j.error) setQuoteErr(j.error ?? `Quote failed (${r.status})`);
         else setQuote(j);
       } catch (e) {
-        setQuoteErr(friendlyError(e));
+        if (!stale) setQuoteErr(friendlyError(e));
       }
     }, 450);
-    return () => clearTimeout(id);
+    return () => {
+      stale = true;
+      clearTimeout(id);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- busy only pauses re-quoting
-  }, [wallet, side, trigger, payout, duration, ready, requote]);
+  }, [wallet, side, trigger, payoutNum, duration, ready, requote, formErr]);
 
   // Quotes expire: fetch a new one 15s before this one lapses.
   useEffect(() => {
@@ -130,18 +184,22 @@ export function Protect({
     return () => clearTimeout(id);
   }, [quote, busy]);
 
+  const premiumUnits = quote?.quote ? BigInt(quote.quote.premium) : null;
+  const usdcShort = wallet && premiumUnits !== null && (usdcBalance ?? 0n) < premiumUnits;
+  const solShort = wallet && solBalance !== null && solBalance < MIN_SOL_TO_BUY;
+
   async function buy() {
     if (!wallet || !quote?.quote || !quote.signature || !quote.quoteSigner || !protocol) return;
+    if (usdcShort || solShort) return;
     setBusy(true);
     setSteps([]);
     setTxErr(null);
     try {
       const q = quoteFromJson(quote.quote);
-      const premium = q.premium;
-      if (usdcBalance !== null && usdcBalance < premium) throw new Error("Not enough USDC for the premium.");
       // Fetch a fresh Pyth update to post with the purchase.
       const r = await fetch(priceUrl(q.feedId, true), { cache: "no-store" });
-      const updateData: string = (await r.json()).binary.data[0];
+      const updateData: string | undefined = (await r.json()).binary?.data?.[0];
+      if (!updateData) throw new Error("The price service didn't return a signed price. Try again.");
       const usdcMint = protocol.config.usdcMint;
       const txs = await buildBuyCoverTxs({
         connection,
@@ -154,7 +212,20 @@ export function Protect({
         usdcMint,
         buyerUsdc: getAssociatedTokenAddressSync(usdcMint, wallet.publicKey),
       });
-      await signAndSendInOrder(connection, wallet, txs, (label, sig) => setSteps((s) => [...s, { label, sig }]));
+      let buySig: string | undefined;
+      await signAndSendInOrder(connection, wallet, txs, (label, sig) => {
+        if (/^Buy/i.test(label)) buySig = sig;
+        setSteps((s) => [...s, { label, sig }]);
+      });
+      setBought({
+        policy: policyPda(wallet.publicKey, q.nonce),
+        sig: buySig,
+        side,
+        trigger: trigger ?? 0,
+        payout: Number(q.payout) / 10 ** USDC_DECIMALS,
+        premium: Number(q.premium) / 10 ** USDC_DECIMALS,
+        expiry: Math.floor(Date.now() / 1000) + q.durationSecs,
+      });
       setQuote(null);
       onBought();
     } catch (e) {
@@ -163,6 +234,77 @@ export function Protect({
       setBusy(false);
       setRequote((x) => x + 1); // a fresh quote, ready for another purchase or a retry
     }
+  }
+
+  const floorApplied = quote && quote.floorUsd !== undefined && quote.premiumUsd <= quote.floorUsd + 0.005;
+  const marginUsd = quote ? Math.max(0, quote.premiumUsd - quote.fairUsd) : 0;
+
+  let action: React.ReactNode;
+  if (!wallet) {
+    action = (
+      <button className="primary" onClick={() => openWalletModal(true)}>
+        Connect a wallet to protect
+      </button>
+    );
+  } else if (bought) {
+    action = (
+      <div className="success">
+        <div className="success-title">✓ You&apos;re covered</div>
+        <p>
+          Pays <b>{usd(bought.payout)}</b> if SOL {bought.side === "long" ? "falls to" : "rises to"}{" "}
+          <b>{usd(bought.trigger)}</b> before {new Date(bought.expiry * 1000).toLocaleString()}. The keeper pays you
+          automatically; there is nothing to claim.
+        </p>
+        <div className="success-links small">
+          <a href={explorerAddr(bought.policy.toBase58())} target="_blank" rel="noreferrer">
+            Policy on Explorer
+          </a>
+          {bought.sig && (
+            <a href={explorerTx(bought.sig)} target="_blank" rel="noreferrer">
+              Purchase transaction
+            </a>
+          )}
+        </div>
+        <button
+          className="ghost"
+          onClick={() => {
+            setBought(null);
+            setSteps([]);
+          }}
+        >
+          Protect another position
+        </button>
+      </div>
+    );
+  } else {
+    action = (
+      <>
+        {usdcShort && (
+          <div className="need">
+            You need {usd(Number(premiumUnits) / 10 ** USDC_DECIMALS)} USDC for this premium and have{" "}
+            {usd(Number(usdcBalance ?? 0n) / 10 ** USDC_DECIMALS)}.
+            {CLUSTER === "devnet" && onFaucet && (
+              <button className="ghost small" disabled={faucetBusy} onClick={onFaucet}>
+                {faucetBusy ? "Sending…" : "Get 100 test USDC"}
+              </button>
+            )}
+          </div>
+        )}
+        {!usdcShort && solShort && (
+          <div className="need">
+            You need about 0.016 SOL for network fees and temporary account rent (most of it comes back).
+            {CLUSTER === "devnet" && onFaucet && (
+              <button className="ghost small" disabled={faucetBusy} onClick={onFaucet}>
+                {faucetBusy ? "Sending…" : "Get devnet SOL"}
+              </button>
+            )}
+          </div>
+        )}
+        <button className="primary" disabled={!quote?.quote || busy || !!usdcShort || !!solShort} onClick={buy}>
+          {busy ? "Protecting…" : quote?.quote ? `Protect for ${usd(quote.premiumUsd)}` : "Protect position"}
+        </button>
+      </>
+    );
   }
 
   return (
@@ -185,17 +327,19 @@ export function Protect({
       <div className="grid2">
         <label>
           Entry price
-          <input inputMode="decimal" value={entry} onChange={(e) => setEntry(e.target.value)} />
+          <input inputMode="decimal" value={entry} onChange={(e) => setEntry(e.target.value)} placeholder="e.g. 150.00" />
         </label>
         <label>
           Leverage
-          <input inputMode="decimal" value={leverage} onChange={(e) => setLeverage(e.target.value)} />
+          <input inputMode="decimal" value={leverage} onChange={(e) => setLeverage(e.target.value)} placeholder="e.g. 10" />
         </label>
       </div>
       <label>
         Liquidation price{" "}
         <span className="muted small">
-          {estimatedLiq ? `estimated ${usd(estimatedLiq)}; paste the exact one from Phoenix to override` : ""}
+          {estimatedLiq
+            ? `estimated ${usd(estimatedLiq)}; paste the exact one from your perp venue to override`
+            : "from your perp venue, or fill in entry and leverage to estimate it"}
         </span>
         <input
           inputMode="decimal"
@@ -226,8 +370,18 @@ export function Protect({
       <div className="quote">
         <Row k="SOL now" v={price ? usd(price.price) : "…"} />
         <Row k="Trigger" v={trigger ? usd(trigger) : "…"} />
-        <Row k="Distance" v={distance !== null ? pct(distance, 2) : "…"} />
+        <Row
+          k="Distance"
+          v={distance !== null ? `${pct(Math.abs(distance), 2)} ${distance < 0 ? "below" : "above"} now` : "…"}
+        />
         <Row k="Chance it pays" v={quote ? pct(quote.probability, 2) : "…"} />
+        {quote && !floorApplied && (
+          <>
+            <Row k="Fair value (chance × payout)" v={usd(quote.fairUsd)} sub />
+            <Row k="Underwriter margin" v={usd(marginUsd)} sub />
+          </>
+        )}
+        {quote && floorApplied && <Row k="Minimum premium (1% of payout, at least $0.25)" v={usd(quote.premiumUsd)} sub />}
         <div className="big">
           <div>
             <div className="muted small">You pay</div>
@@ -236,22 +390,15 @@ export function Protect({
           <div className="arrow">→</div>
           <div>
             <div className="muted small">You get if touched</div>
-            <div className="num accent">{Number(payout) > 0 ? usd(Number(payout)) : "…"}</div>
+            <div className="num accent">{payoutNum > 0 ? usd(payoutNum) : "…"}</div>
           </div>
         </div>
-        {quoteErr && <div className="error">{quoteErr}</div>}
+        {formErr && <div className="error">{formErr}</div>}
+        {!formErr && quoteErr && <div className="error">{quoteErr}</div>}
         {!wallet && quote && <div className="muted small">Indicative price. Connect a wallet to lock it in.</div>}
       </div>
 
-      <button className="primary" disabled={!quote?.quote || busy || !wallet} onClick={buy}>
-        {busy
-          ? "Protecting…"
-          : !wallet
-            ? "Connect a wallet to protect"
-            : quote?.quote
-              ? `Protect for ${usd(quote.premiumUsd)}`
-              : "Protect position"}
-      </button>
+      {action}
       <TxSteps steps={steps} error={txErr} />
       <p className="muted small">
         Your wallet signs once. Then the app posts a verified Pyth price on-chain, buys the cover, and reclaims the
@@ -261,9 +408,9 @@ export function Protect({
   );
 }
 
-function Row({ k, v }: { k: string; v: string }) {
+function Row({ k, v, sub }: { k: string; v: string; sub?: boolean }) {
   return (
-    <div className="row">
+    <div className={sub ? "row sub" : "row"}>
       <span className="muted">{k}</span>
       <span>{v}</span>
     </div>

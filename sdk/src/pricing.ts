@@ -27,7 +27,9 @@ export function touchProbability(spot: number, trigger: number, annualVol: numbe
 export interface PricingParams {
   annualVol: number; // e.g. 0.8 for 80%
   loadBps: number; // underwriter margin on top of fair value, e.g. 2500 = +25%
-  minPremiumUsd: number; // floor per policy
+  minPremiumUsd: number; // floor per policy, in dollars
+  /** Floor as a share of the payout, so far-away cover can't tie up the vault for pennies. 100 = 1%. */
+  minPremiumBps: number;
   maxProbability: number; // refuse to sell cover more likely than this to pay
 }
 
@@ -35,12 +37,15 @@ export const DEFAULT_PRICING: PricingParams = {
   annualVol: 0.8,
   loadBps: 2500,
   minPremiumUsd: 0.25,
+  minPremiumBps: 100,
   maxProbability: 0.5,
 };
 
 export interface PremiumQuote {
   probability: number;
   fairUsd: number;
+  /** The minimum premium for this payout; the premium is never below it. */
+  floorUsd: number;
   premiumUsd: number;
 }
 
@@ -54,15 +59,23 @@ export function quotePremium(
   const probability = touchProbability(spot, trigger, p.annualVol, durationSecs);
   if (probability > p.maxProbability) {
     throw new RangeError(
-      `Trigger is too close: ${(probability * 100).toFixed(1)}% chance of paying out (max ${p.maxProbability * 100}%)`,
+      `This trigger is too close to cover: a ${(probability * 100).toFixed(0)}% chance SOL touches it in the window (the limit is ${p.maxProbability * 100}%). Try a trigger further away or a shorter window.`,
     );
   }
   const fairUsd = payoutUsd * probability;
-  const premiumUsd = Math.max(p.minPremiumUsd, fairUsd * (1 + p.loadBps / 10_000));
-  return { probability, fairUsd, premiumUsd: Math.ceil(premiumUsd * 100) / 100 };
+  const floorUsd = Math.max(p.minPremiumUsd, (payoutUsd * p.minPremiumBps) / 10_000);
+  const premiumUsd = Math.max(floorUsd, fairUsd * (1 + p.loadBps / 10_000));
+  return { probability, fairUsd, floorUsd, premiumUsd: Math.ceil(premiumUsd * 100) / 100 };
 }
 
-/** Rough liquidation price for an isolated perp position (ignores fees and funding). */
+/**
+ * Rough liquidation price for an isolated perp position (ignores fees and funding).
+ *
+ * The position is liquidated when the loss eats the initial margin (1/leverage)
+ * down to the maintenance margin. Venues keep maintenance below initial margin,
+ * so at high leverage the maintenance rate is capped at half the initial margin;
+ * the estimate never lands on the wrong side of the entry.
+ */
 export function estimateLiquidationPrice(
   entry: number,
   leverage: number,
@@ -70,7 +83,8 @@ export function estimateLiquidationPrice(
   maintenanceMarginRate = 0.025,
 ): number {
   if (!(entry > 0 && leverage >= 1)) throw new RangeError("bad position input");
-  const move = 1 / leverage - maintenanceMarginRate;
+  const initial = 1 / leverage;
+  const move = initial - Math.min(maintenanceMarginRate, initial / 2);
   return side === "long" ? entry * (1 - move) : entry * (1 + move);
 }
 

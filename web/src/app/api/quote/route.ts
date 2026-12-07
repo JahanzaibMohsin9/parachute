@@ -7,20 +7,29 @@
 import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { randomBytes } from "node:crypto";
+import bs58 from "bs58";
 import {
+  ACCOUNT_DISC,
+  POLICY_OWNER_OFFSET,
+  POLICY_SIZE,
+  POLICY_STATUS_OFFSET,
+  PROGRAM_ID,
   SIDE_LONG,
   SIDE_SHORT,
+  STATUS_ACTIVE,
   USDC_DECIMALS,
   configPda,
   decodeConfig,
+  decodePolicy,
   fromPythUnits,
   quotePremium,
   quoteToJson,
   signQuote,
   toPythUnits,
+  vaultPda,
   type Quote,
 } from "@parachute/sdk";
-import { HermesError, latestHermes, pricing, quoteSigner, quoteTtlSecs, rpcUrl } from "@/lib/server";
+import { HermesError, latestHermes, pricing, quoteSigner, quoteTtlSecs, rpcUrl, walletLimits } from "@/lib/server";
 
 export const runtime = "nodejs";
 
@@ -62,12 +71,48 @@ export async function POST(req: Request) {
   if (!ALLOWED_DURATIONS.has(body.durationSecs)) return bad("Unsupported duration");
 
   const connection = new Connection(rpcUrl(), "confirmed");
-  const info = await connection.getAccountInfo(configPda());
+  const [info, vault] = await connection.getMultipleAccountsInfo([configPda(), vaultPda()]);
   if (!info) return bad("Parachute is not initialized on this cluster", 503);
   const config = decodeConfig(info.data);
   if (config.paused) return bad("New cover is paused", 503);
   const maxPayoutUsd = Number(config.maxPayout) / 10 ** USDC_DECIMALS;
   if (body.payoutUsd > maxPayoutUsd) return bad(`Payout is capped at $${maxPayoutUsd} per policy`);
+
+  // The program refuses cover the vault can't back (liability at most a share
+  // of assets). Say so up front instead of failing in the wallet.
+  const assets = vault ? vault.data.readBigUInt64LE(64) : 0n;
+  const capacity = (assets * BigInt(config.maxLiabilityBps)) / 10_000n - config.totalLiability;
+  const capacityUsd = Math.max(0, Number(capacity) / 10 ** USDC_DECIMALS);
+  if (body.payoutUsd > capacityUsd)
+    return bad(
+      capacityUsd >= 1
+        ? `The vault can back at most $${Math.floor(capacityUsd)} more cover right now`
+        : "The vault is fully committed right now. Try again when some cover ends.",
+      409,
+    );
+
+  // No single wallet can take a large share of that capacity.
+  if (!preview) {
+    const limits = walletLimits();
+    const open = (
+      await connection.getProgramAccounts(PROGRAM_ID, {
+        filters: [
+          { dataSize: POLICY_SIZE },
+          { memcmp: { offset: 0, bytes: bs58.encode(Buffer.from(ACCOUNT_DISC.Policy, "hex")) } },
+          { memcmp: { offset: POLICY_OWNER_OFFSET, bytes: buyer.toBase58() } },
+          { memcmp: { offset: POLICY_STATUS_OFFSET, bytes: bs58.encode([STATUS_ACTIVE]) } },
+        ],
+      })
+    ).map((a) => decodePolicy(a.account.data));
+    const openUsd = open.reduce((s, p) => s + Number(p.payout), 0) / 10 ** USDC_DECIMALS;
+    if (open.length >= limits.maxOpenPolicies)
+      return bad(`This wallet already has ${open.length} active covers, the most one wallet can hold`, 409);
+    if (openUsd + body.payoutUsd > limits.maxOpenPayoutUsd)
+      return bad(
+        `One wallet can hold up to $${limits.maxOpenPayoutUsd} of active cover, and this one has $${openUsd.toFixed(0)}`,
+        409,
+      );
+  }
 
   // Live price from Pyth Hermes.
   let latest;
@@ -102,6 +147,8 @@ export async function POST(req: Request) {
       probability: premium.probability,
       fairUsd: premium.fairUsd,
       premiumUsd: premium.premiumUsd,
+      floorUsd: premium.floorUsd,
+      capacityUsd,
     });
   }
 
@@ -130,5 +177,7 @@ export async function POST(req: Request) {
     probability: premium.probability,
     fairUsd: premium.fairUsd,
     premiumUsd: premium.premiumUsd,
+    floorUsd: premium.floorUsd,
+    capacityUsd,
   });
 }

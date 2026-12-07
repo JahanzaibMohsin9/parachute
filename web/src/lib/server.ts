@@ -34,11 +34,18 @@ export function pricing(): PricingParams {
     annualVol: num(process.env.PRICING_ANNUAL_VOL, DEFAULT_PRICING.annualVol),
     loadBps: num(process.env.PRICING_LOAD_BPS, DEFAULT_PRICING.loadBps),
     minPremiumUsd: num(process.env.PRICING_MIN_PREMIUM_USD, DEFAULT_PRICING.minPremiumUsd),
+    minPremiumBps: num(process.env.PRICING_MIN_PREMIUM_BPS, DEFAULT_PRICING.minPremiumBps),
     maxProbability: num(process.env.PRICING_MAX_PROBABILITY, DEFAULT_PRICING.maxProbability),
   };
 }
 
-export const quoteTtlSecs = () => num(process.env.QUOTE_TTL_SECS, 75);
+/** Caps on one wallet's active cover, so no single buyer can fill the vault's liability cap. */
+export const walletLimits = () => ({
+  maxOpenPolicies: num(process.env.WALLET_MAX_OPEN_POLICIES, 5),
+  maxOpenPayoutUsd: num(process.env.WALLET_MAX_OPEN_PAYOUT_USD, 300),
+});
+
+export const quoteTtlSecs =() => num(process.env.QUOTE_TTL_SECS, 75);
 export const hermesUrl = () => process.env.HERMES_URL ?? "https://hermes.pyth.network";
 /** Hermes needs an API key (Bearer) since Pyth's Aug 2026 upgrade. Never sent to the browser. */
 export const hermesHeaders = (): Record<string, string> =>

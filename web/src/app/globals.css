@@ -121,3 +121,13 @@ input, select { min-width: 0; max-width: 100%; }
 .how li::before { content: counter(how); color: var(--accent); font-weight: 700; font-size: 13px; }
 .how span { color: var(--muted); font-size: 13px; }
 @media (max-width: 560px) { .how { grid-template-columns: 1fr; gap: 8px; } }
+
+.row.sub { font-size: 13px; padding-left: 10px; }
+.need { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 12px; border-radius: 10px; border: 1px solid #4a3b12; color: var(--warn); font-size: 13px; }
+.success { margin-top: 16px; padding: 14px 16px; border-radius: 12px; border: 1px solid #1f5f56; background: rgba(94, 234, 212, 0.06); }
+.success-title { color: var(--accent); font-weight: 700; font-size: 16px; }
+.success p { margin: 6px 0 8px; }
+.success-links { display: flex; gap: 16px; }
+.success .ghost { width: 100%; margin-top: 12px; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent); font-size: inherit; }
+button.link:hover { text-decoration: underline; }

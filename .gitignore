@@ -14,3 +14,6 @@ keys/
 
 # Internal working notes
 internal/
+
+# Local editor/agent config
+.claude/

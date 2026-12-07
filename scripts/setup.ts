@@ -12,7 +12,7 @@
 // Env: RPC_URL, ADMIN_KEYPAIR (default keys/admin.json),
 //      QUOTE_SIGNER_KEYPAIR (default keys/quote-signer.json; only its public key is used),
 //      FAUCET_KEYPAIR (default keys/faucet.json), FAUCET_SOL (default 2),
-//      USDC_MINT, SEED_USDC (default 1000 on devnet), MAX_TVL_USDC (5000),
+//      USDC_MINT, SEED_USDC (vault size to top up to; default 1000 on devnet), MAX_TVL_USDC (5000),
 //      MAX_PAYOUT_USDC (100), MAX_LIABILITY_BPS (5000), MIN_DISTANCE_BPS (100), MAX_PRICE_AGE_SECS (20)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from "@solana/web3.js";
@@ -30,6 +30,7 @@ import {
   depositIx,
   initializeIx,
   shareMintPda,
+  vaultPda,
 } from "../sdk/src/index.ts";
 
 const RPC_URL = process.env.RPC_URL ?? "https://api.devnet.solana.com";
@@ -77,7 +78,7 @@ async function main() {
   if (isDevnet) {
     const want = Number(process.env.FAUCET_SOL ?? 2) * LAMPORTS_PER_SOL;
     const have = await connection.getBalance(faucet.publicKey);
-    if (have < want / 2) {
+    if (have < want * 0.9) {
       const sig = await sendAndConfirmTransaction(
         connection,
         new Transaction().add(SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: faucet.publicKey, lamports: want - have })),
@@ -87,9 +88,11 @@ async function main() {
     }
   }
 
-  const seed = Number(process.env.SEED_USDC ?? (isDevnet ? 1_000 : 0));
-  const vaultHasShares = (await connection.getAccountInfo(shareMintPda()).then((a) => (a ? Buffer.from(a.data).readBigUInt64LE(36) : 0n))) > 0n;
-  if (seed > 0 && !vaultHasShares) {
+  // Top the vault up to SEED_USDC (re-runnable: deposits only the difference).
+  const target = Number(process.env.SEED_USDC ?? (isDevnet ? 1_000 : 0));
+  const vaultUsdc = await connection.getAccountInfo(vaultPda()).then((a) => (a ? Buffer.from(a.data).readBigUInt64LE(64) : 0n));
+  const seed = Math.floor(target - Number(vaultUsdc) / 1e6);
+  if (seed > 0) {
     if (!isDevnet) throw new Error("Seeding by script is devnet-only; deposit from the app on mainnet");
     const adminUsdc = getAssociatedTokenAddressSync(mint, admin.publicKey);
     const adminShares = getAssociatedTokenAddressSync(shareMintPda(), admin.publicKey);

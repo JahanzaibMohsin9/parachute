@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useAnchorWallet, useConnection } from "@solana/wallet-adapter-react";
+import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { Transaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { USDC_DECIMALS, depositIx, shareMintPda, withdrawIx } from "@parachute/sdk";
@@ -9,12 +10,24 @@ import { pct, usd } from "@/lib/env";
 import { useTokenBalance, type ProtocolState } from "@/lib/hooks";
 import { TxSteps, friendlyError, type Step } from "./TxSteps";
 
-const toUnits = (s: string) => BigInt(Math.round(Number(s) * 10 ** USDC_DECIMALS));
+const parseUsd = (s: string) => (s.trim() === "" ? NaN : Number(s.replace(/[,$\s]/g, "")));
+const toUnits = (n: number) => BigInt(Math.round(n * 10 ** USDC_DECIMALS));
 const fromUnits = (n: bigint) => Number(n) / 10 ** USDC_DECIMALS;
 
-export function Vault({ protocol, refreshKey, onChange }: { protocol: ProtocolState | null; refreshKey: number; onChange: () => void }) {
+export function Vault({
+  protocol,
+  usdcBalance,
+  refreshKey,
+  onChange,
+}: {
+  protocol: ProtocolState | null;
+  usdcBalance: bigint | null;
+  refreshKey: number;
+  onChange: () => void;
+}) {
   const { connection } = useConnection();
   const wallet = useAnchorWallet();
+  const { setVisible: openWalletModal } = useWalletModal();
   const shares = useTokenBalance(shareMintPda(), refreshKey);
   const [amount, setAmount] = useState("100");
   const [busy, setBusy] = useState(false);
@@ -28,9 +41,33 @@ export function Vault({ protocol, refreshKey, onChange }: { protocol: ProtocolSt
   const sharePrice = shareSupply > 0n ? Number(vaultBalance) / Number(shareSupply) : 1;
   const myValue = shares ? fromUnits(shares) * sharePrice : 0;
   const free = Math.max(0, assets - liability);
+  const tvlRoom = Math.max(0, fromUnits(config.maxTvl) - assets);
+  const myUsdc = fromUnits(usdcBalance ?? 0n);
+  const canWithdraw = Math.min(myValue, free);
+  const amountNum = parseUsd(amount);
+
+  function check(kind: "deposit" | "withdraw"): string | null {
+    if (!(amountNum > 0)) return "Enter an amount in USDC, e.g. 100.";
+    if (kind === "deposit") {
+      if (amountNum > myUsdc) return `You have ${usd(myUsdc)} USDC.`;
+      if (amountNum > tvlRoom) return `The vault is capped: at most ${usd(tvlRoom)} more can be deposited.`;
+    } else {
+      if (myValue <= 0) return "You have no vault shares to withdraw.";
+      if (amountNum > myValue + 0.005) return `Your position is worth ${usd(myValue)}.`;
+      if (amountNum > free + 0.005)
+        return `Only ${usd(free)} is free right now; the rest is backing active cover until it ends.`;
+    }
+    return null;
+  }
 
   async function run(kind: "deposit" | "withdraw") {
     if (!wallet) return;
+    const problem = check(kind);
+    if (problem) {
+      setSteps([]);
+      setErr(problem);
+      return;
+    }
     setBusy(true);
     setSteps([]);
     setErr(null);
@@ -42,10 +79,10 @@ export function Vault({ protocol, refreshKey, onChange }: { protocol: ProtocolSt
         createAssociatedTokenAccountIdempotentInstruction(wallet.publicKey, usdcAta, wallet.publicKey, config.usdcMint),
       );
       if (kind === "deposit") {
-        tx.add(depositIx(wallet.publicKey, config.usdcMint, usdcAta, shareAta, toUnits(amount)));
+        tx.add(depositIx(wallet.publicKey, config.usdcMint, usdcAta, shareAta, toUnits(amountNum)));
       } else {
         // Convert the USDC amount the user typed into shares at today's share price.
-        let want = BigInt(Math.floor(Number(toUnits(amount)) / sharePrice));
+        let want = BigInt(Math.floor(Number(toUnits(amountNum)) / sharePrice));
         if (shares !== null && want > shares) want = shares; // "withdraw everything" without dust errors
         tx.add(withdrawIx(wallet.publicKey, config.usdcMint, usdcAta, shareAta, want));
       }
@@ -78,18 +115,41 @@ export function Vault({ protocol, refreshKey, onChange }: { protocol: ProtocolSt
         <Stat k="Policies sold / paid" v={`${config.policiesSold} / ${config.policiesPaid}`} />
         <Stat k="Your position" v={usd(myValue)} />
       </div>
+      {!wallet && (
+        <button className="primary" onClick={() => openWalletModal(true)}>
+          Connect a wallet to underwrite
+        </button>
+      )}
       {wallet && (
         <>
           <label>
             Amount (USDC)
-            <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            <input
+              inputMode="decimal"
+              value={amount}
+              onChange={(e) => {
+                setAmount(e.target.value);
+                setErr(null);
+              }}
+            />
+            <span className="muted small">
+              Wallet {usd(myUsdc)} · withdrawable now {usd(canWithdraw)}
+              {canWithdraw > 0 && (
+                <>
+                  {" · "}
+                  <button className="link" onClick={() => setAmount((Math.floor(canWithdraw * 100) / 100).toFixed(2))}>
+                    max
+                  </button>
+                </>
+              )}
+            </span>
           </label>
           <div className="grid2">
             <button className="primary" disabled={busy || config.paused} onClick={() => run("deposit")}>
               Deposit
             </button>
             <button className="ghost" disabled={busy || !shares} onClick={() => run("withdraw")}>
-              Withdraw (free: {usd(free)})
+              Withdraw
             </button>
           </div>
         </>

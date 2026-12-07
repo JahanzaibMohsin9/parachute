@@ -98,14 +98,26 @@ test("touch probability behaves", () => {
 });
 
 test("premium adds the load, respects the floor, refuses near triggers", () => {
-  const q = quotePremium(150, 135, 100, 86_400, { annualVol: 0.8, loadBps: 2500, minPremiumUsd: 0.25, maxProbability: 0.5 });
+  const params = { annualVol: 0.8, loadBps: 2500, minPremiumUsd: 0.25, minPremiumBps: 100, maxProbability: 0.5 };
+  const q = quotePremium(150, 135, 100, 86_400, params);
   assert.ok(q.premiumUsd >= q.fairUsd * 1.25 - 0.01);
   assert.ok(q.premiumUsd >= 0.25);
   assert.throws(() => quotePremium(150, 149.9, 100, 86_400));
+  // Far-away cover costs at least 1% of the payout, not a flat 25 cents.
+  assert.equal(quotePremium(150, 30, 100, 3_600, params).premiumUsd, 1);
+  assert.equal(quotePremium(150, 30, 10, 3_600, params).premiumUsd, 0.25);
 });
 
 test("liquidation estimate and Pyth units", () => {
   assert.ok(Math.abs(estimateLiquidationPrice(150, 10, "long") - 150 * (1 - 0.075)) < 1e-9);
   assert.ok(Math.abs(estimateLiquidationPrice(150, 10, "short") - 150 * (1 + 0.075)) < 1e-9);
+  // High leverage stays on the right side of the entry (maintenance capped at half the initial margin).
+  for (const lev of [20, 40, 50, 100]) {
+    const long = estimateLiquidationPrice(150, lev, "long");
+    const short = estimateLiquidationPrice(150, lev, "short");
+    assert.ok(long < 150 && long > 150 * (1 - 1 / lev), `long ${lev}x: ${long}`);
+    assert.ok(short > 150 && short < 150 * (1 + 1 / lev), `short ${lev}x: ${short}`);
+  }
+  assert.ok(estimateLiquidationPrice(150, 50, "long") < estimateLiquidationPrice(150, 100, "long"));
   assert.equal(toPythUnits(150.12345678, -8), 15_012_345_678n);
 });

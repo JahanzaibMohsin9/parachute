@@ -166,6 +166,28 @@ export function useTokenBalance(mint: PublicKey | undefined, refreshKey = 0) {
   return bal;
 }
 
+/** The connected wallet's SOL balance in lamports, or null while unknown. */
+export function useSolBalance(refreshKey = 0) {
+  const { connection } = useConnection();
+  const { publicKey } = useWallet();
+  const [bal, setBal] = useState<number | null>(null);
+  useEffect(() => {
+    if (!publicKey) return setBal(null);
+    let stop = false;
+    const load = async () => {
+      const lamports = await connection.getBalance(publicKey).catch(() => null);
+      if (!stop && lamports !== null) setBal(lamports);
+    };
+    void load();
+    const id = setInterval(load, 10_000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, [connection, publicKey, refreshKey]);
+  return bal;
+}
+
 /** Seconds since epoch, ticking once a second. */
 export function useNow() {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));

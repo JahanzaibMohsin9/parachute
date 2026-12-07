@@ -8,7 +8,7 @@ import { Protect } from "@/components/Protect";
 import { MyCover } from "@/components/MyCover";
 import { Vault } from "@/components/Vault";
 import { CLUSTER, usd } from "@/lib/env";
-import { useMyPolicies, useProtocol, useSolPrice, useTokenBalance } from "@/lib/hooks";
+import { useMyPolicies, useProtocol, useSolBalance, useSolPrice, useTokenBalance } from "@/lib/hooks";
 
 // The wallet button reads browser-only state, so render it on the client only.
 const WalletButton = dynamic(
@@ -25,19 +25,35 @@ export default function Home() {
   const { state: protocol, error } = useProtocol(refreshKey);
   const { list } = useMyPolicies(refreshKey);
   const usdc = useTokenBalance(protocol?.config.usdcMint, refreshKey);
+  const sol = useSolBalance(refreshKey);
   const [faucetMsg, setFaucetMsg] = useState<string | null>(null);
+  const [faucetBusy, setFaucetBusy] = useState(false);
 
   async function faucet() {
-    if (!publicKey) return;
-    setFaucetMsg("Minting…");
-    const r = await fetch("/api/faucet", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ owner: publicKey.toBase58() }),
-    });
-    const j = await r.json();
-    setFaucetMsg(r.ok ? `Sent 100 test USDC${j.gasSol ? ` and ${j.gasSol} SOL for fees` : ""}` : j.error);
-    bump();
+    if (!publicKey || faucetBusy) return;
+    setFaucetBusy(true);
+    setFaucetMsg("Sending…");
+    try {
+      const r = await fetch("/api/faucet", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ owner: publicKey.toBase58() }),
+      });
+      const j = await r.json().catch(() => ({ error: `Faucet error (${r.status})` }));
+      if (!r.ok) setFaucetMsg(j.error ?? `Faucet error (${r.status})`);
+      else {
+        const parts = [j.usdc ? `${j.usdc} test USDC` : "", j.gasSol ? `${j.gasSol.toFixed(3)} SOL for fees` : ""].filter(Boolean);
+        setFaucetMsg(
+          `Sent ${parts.join(" and ")}.` +
+            (j.gasNeeded ? " The SOL faucet is low: get devnet SOL at faucet.solana.com." : ""),
+        );
+      }
+    } catch {
+      setFaucetMsg("Couldn't reach the faucet. Try again.");
+    } finally {
+      setFaucetBusy(false);
+      bump();
+    }
   }
 
   return (
@@ -81,11 +97,16 @@ export default function Home() {
 
       {publicKey && (
         <div className="balance">
-          USDC balance: <b>{usdc === null ? "none" : usd(Number(usdc) / 10 ** USDC_DECIMALS)}</b>
+          <span>
+            USDC <b>{usd(Number(usdc ?? 0n) / 10 ** USDC_DECIMALS)}</b>
+          </span>
+          <span>
+            SOL <b>{sol === null ? "…" : (sol / 1e9).toFixed(3)}</b>
+          </span>
           {CLUSTER === "devnet" && (
             <>
-              <button className="ghost small" onClick={faucet}>
-                Get 100 test USDC
+              <button className="ghost small" disabled={faucetBusy} onClick={faucet}>
+                {faucetBusy ? "Sending…" : "Get test USDC + SOL"}
               </button>
               {faucetMsg && <span className="muted small">{faucetMsg}</span>}
             </>
@@ -104,11 +125,19 @@ export default function Home() {
 
       {tab === "protect" ? (
         <div className="cols">
-          <Protect price={price} protocol={protocol} usdcBalance={usdc} onBought={bump} />
+          <Protect
+            price={price}
+            protocol={protocol}
+            usdcBalance={usdc}
+            solBalance={sol}
+            onBought={bump}
+            onFaucet={CLUSTER === "devnet" ? faucet : undefined}
+            faucetBusy={faucetBusy}
+          />
           <MyCover list={list} price={price} protocol={protocol} onChange={bump} />
         </div>
       ) : (
-        <Vault protocol={protocol} refreshKey={refreshKey} onChange={bump} />
+        <Vault protocol={protocol} usdcBalance={usdc} refreshKey={refreshKey} onChange={bump} />
       )}
 
       <footer className="muted small">

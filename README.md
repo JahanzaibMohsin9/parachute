@@ -59,7 +59,7 @@ flowchart TD
 
 ### Pricing
 
-The premium is the payout times the probability that the price touches the trigger before expiry. This uses the reflection principle for a driftless random walk: `P = 2·N(−|ln(trigger/spot)| / (σ√T))`. A load (25% by default) and a $0.25 minimum are added, and cover with more than a 50% chance of paying is not sold. See [`sdk/src/pricing.ts`](sdk/src/pricing.ts).
+The premium is the payout times the probability that the price touches the trigger before expiry. This uses the reflection principle for a driftless random walk: `P = 2·N(−|ln(trigger/spot)| / (σ√T))`. A load (25% by default) is added, the premium is never below 1% of the payout (at least $0.25), and cover with more than a 50% chance of paying is not sold. See [`sdk/src/pricing.ts`](sdk/src/pricing.ts).
 
 The quote server signs each quote. The program verifies that signature with Solana's native ed25519 precompile, so the server can set the price but cannot change anything else about the policy.
 
@@ -94,6 +94,7 @@ The program assumes the quote server, the keeper and every caller may be wrong o
 | A late touch racing `expire` | `trigger` accepts an in-window price until 10 minutes after expiry; `expire` only works after that. |
 | Payout sent to someone else | The payout account must be a USDC account owned by the policy owner. |
 | Vault insolvency | Caps on payout per policy, total liability as a share of the vault, and TVL. Withdrawals cannot touch reserved liability. |
+| Tying up the vault with cheap cover | The vault can only back so much at once, so the quote server keeps one buyer from filling it: far-away cover still costs at least 1% of the payout, and one wallet can hold at most 5 active covers and $300 of payouts. On devnet the faucet is rationed per wallet, per IP and globally (counted from its own on-chain history). |
 | First-deposit share inflation | The admin seeds the first deposit, and a deposit that rounds to zero shares is rejected. |
 | Admin key | It can pause new cover, change caps and rotate the quote signer. It cannot move vault funds, block payouts, or block withdrawals. |
 
