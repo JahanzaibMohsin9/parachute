@@ -5,3 +5,4 @@ export * from "./quote.ts";
 export * from "./instructions.ts";
 export * from "./pricing.ts";
 export * from "./priceUpdate.ts";
+export * from "./events.ts";

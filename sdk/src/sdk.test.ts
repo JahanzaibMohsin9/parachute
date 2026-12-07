@@ -5,11 +5,15 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import nacl from "tweetnacl";
 import {
   ACCOUNT_DISC,
+  EVENT_DISC,
+  PROGRAM_ID,
+  eventsFromLogs,
   IX,
   bytesToHex,
   decodePriceUpdateV2,
   encodePriceUpdateV2,
   estimateLiquidationPrice,
+  realizedVol,
   quoteFromJson,
   quoteMessage,
   quotePremium,
@@ -120,4 +124,35 @@ test("liquidation estimate and Pyth units", () => {
   }
   assert.ok(estimateLiquidationPrice(150, 50, "long") < estimateLiquidationPrice(150, 100, "long"));
   assert.equal(toPythUnits(150.12345678, -8), 15_012_345_678n);
+});
+
+test("event discriminators match Anchor's sha256('event:<name>') and decode from logs", () => {
+  for (const [k, v] of Object.entries(EVENT_DISC)) assert.equal(v, sha8(`event:${k}`), k);
+  const policy = PublicKey.unique();
+  const owner = PublicKey.unique();
+  const data = Buffer.concat([
+    Buffer.from(EVENT_DISC.CoverPaid, "hex"),
+    policy.toBuffer(),
+    owner.toBuffer(),
+    Buffer.from(new BigUint64Array([10_000_000n]).buffer),
+    Buffer.from(new BigInt64Array([6_150_910_000n]).buffer),
+    Buffer.from(new BigInt64Array([1_796_600_000n]).buffer),
+  ]);
+  const id = PROGRAM_ID.toBase58();
+  const line = `Program data: ${data.toString("base64")}`;
+  const logs = [`Program ${id} invoke [1]`, line, `Program ${id} success`, "Program Other111 invoke [1]", line, "Program Other111 success"];
+  const evs = eventsFromLogs(logs);
+  assert.equal(evs.length, 1, "only data printed by Parachute counts");
+  const ev = evs[0];
+  assert.ok(ev.name === "CoverPaid" && ev.policy.equals(policy) && ev.payout === 10_000_000n && ev.price === 6_150_910_000n);
+});
+
+test("realized volatility annualizes log returns", () => {
+  // Alternating +1% / -1% hourly moves: per-hour sd ~1%, annualized ~ 0.01 * sqrt(8760) ~ 93.6%.
+  const prices = [100];
+  for (let i = 0; i < 48; i++) prices.push(prices[i] * (i % 2 ? 0.99 : 1.01));
+  const v = realizedVol(prices, 3_600)!;
+  assert.ok(v > 0.9 && v < 0.97, `got ${v}`);
+  assert.equal(realizedVol([100, 100, 100], 3_600), 0);
+  assert.equal(realizedVol([100, 101], 3_600), null);
 });

@@ -24,6 +24,19 @@ export function touchProbability(spot: number, trigger: number, annualVol: numbe
   return Math.min(1, 2 * normCdf(-x / sd));
 }
 
+/**
+ * Annualized volatility from evenly spaced prices (sample standard deviation
+ * of log returns, scaled by sqrt(periods per year)). Null with fewer than 3 prices.
+ */
+export function realizedVol(prices: number[], periodSecs: number): number | null {
+  const p = prices.filter((x) => x > 0);
+  if (p.length < 3) return null;
+  const r = p.slice(1).map((x, i) => Math.log(x / p[i]));
+  const mean = r.reduce((s, x) => s + x, 0) / r.length;
+  const variance = r.reduce((s, x) => s + (x - mean) ** 2, 0) / (r.length - 1);
+  return Math.sqrt(variance * (SECONDS_PER_YEAR / periodSecs));
+}
+
 export interface PricingParams {
   annualVol: number; // e.g. 0.8 for 80%
   loadBps: number; // underwriter margin on top of fair value, e.g. 2500 = +25%

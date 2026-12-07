@@ -29,7 +29,7 @@ import {
   vaultPda,
   type Quote,
 } from "@parachute/sdk";
-import { HermesError, latestHermes, pricing, quoteSigner, quoteTtlSecs, rpcUrl, walletLimits } from "@/lib/server";
+import { HermesError, latestHermes, pricing, quoteSigner, quoteTtlSecs, rpcUrl, volatility, walletLimits } from "@/lib/server";
 
 export const runtime = "nodejs";
 
@@ -133,9 +133,10 @@ export async function POST(req: Request) {
   if (side === SIDE_SHORT && body.triggerPrice <= spot * (1 + minDistance))
     return bad(`For a short, the trigger must be at least ${config.minDistanceBps / 100}% above the price ($${spot.toFixed(2)})`);
 
+  const vol = await volatility();
   let premium;
   try {
-    premium = quotePremium(spot, body.triggerPrice, body.payoutUsd, body.durationSecs, pricing());
+    premium = quotePremium(spot, body.triggerPrice, body.payoutUsd, body.durationSecs, { ...pricing(), annualVol: vol.annualVol });
   } catch (e) {
     return bad((e as Error).message);
   }
@@ -149,6 +150,7 @@ export async function POST(req: Request) {
       premiumUsd: premium.premiumUsd,
       floorUsd: premium.floorUsd,
       capacityUsd,
+      vol,
     });
   }
 
@@ -179,5 +181,6 @@ export async function POST(req: Request) {
     premiumUsd: premium.premiumUsd,
     floorUsd: premium.floorUsd,
     capacityUsd,
+    vol,
   });
 }

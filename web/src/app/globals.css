@@ -131,3 +131,20 @@ input, select { min-width: 0; max-width: 100%; }
 .success .ghost { width: 100%; margin-top: 12px; }
 button.link { background: none; border: 0; padding: 0; color: var(--accent); font-size: inherit; }
 button.link:hover { text-decoration: underline; }
+
+.strip { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 28px; margin: 0 0 20px; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.strip-v { font-weight: 700; font-size: 17px; font-variant-numeric: tabular-nums; }
+.strip-note { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.strip-note::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.feed { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.feed-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 9px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); font-size: 13px; }
+.feed-row:hover { text-decoration: none; border-color: #34405a; }
+.feed-row.paid { border-color: #1d4d46; }
+.feed-h { margin: 18px 0 0; font-size: 14px; color: var(--muted); font-weight: 600; }
+.badge.k-bought { background: #1e2a44; color: #93c5fd; }
+.badge.k-paid { background: #123b35; color: var(--accent); }
+.badge.k-expired { background: #2a2a2a; color: var(--muted); }
+.hero-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 20px; }
+.hero-cta .primary { width: auto; margin: 0; padding: 12px 20px; }
+.footer-links { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 10px; font-size: 13px; }

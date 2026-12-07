@@ -3,7 +3,7 @@ import "server-only";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { Keypair } from "@solana/web3.js";
-import { DEFAULT_PRICING, type PricingParams } from "@parachute/sdk";
+import { DEFAULT_PRICING, realizedVol, type PricingParams } from "@parachute/sdk";
 
 function loadKeypair(jsonEnv: string | undefined, pathEnv: string | undefined): Keypair | null {
   const raw = jsonEnv?.trim()
@@ -45,7 +45,57 @@ export const walletLimits = () => ({
   maxOpenPayoutUsd: num(process.env.WALLET_MAX_OPEN_PAYOUT_USD, 300),
 });
 
-export const quoteTtlSecs =() => num(process.env.QUOTE_TTL_SECS, 75);
+export interface VolEstimate {
+  /** The volatility quotes use: the floor, or realized volatility if higher. */
+  annualVol: number;
+  floor: number;
+  realized24h: number | null;
+  realized7d: number | null;
+}
+
+const VOL_TTL_MS = 15 * 60_000;
+let volCache: { at: number; value: VolEstimate } | null = null;
+let volPending: Promise<VolEstimate> | null = null;
+
+/**
+ * Annualized SOL volatility for pricing: the higher of the configured floor
+ * (PRICING_ANNUAL_VOL, 80% by default) and SOL's realized volatility over the
+ * last 24 hours and 7 days, from public hourly SOL-USD candles (Pyth has no
+ * candle API). Cached for 15 minutes; if the candles can't be fetched, the
+ * floor alone is used. Capped at 300%.
+ */
+export async function volatility(): Promise<VolEstimate> {
+  const floor = pricing().annualVol;
+  if (volCache && Date.now() - volCache.at < VOL_TTL_MS) return volCache.value;
+  if (volPending) return volPending;
+  volPending = (async () => {
+    let realized24h: number | null = null;
+    let realized7d: number | null = null;
+    try {
+      const r = await fetch(process.env.VOL_CANDLES_URL ?? "https://api.exchange.coinbase.com/products/SOL-USD/candles?granularity=3600", {
+        headers: { "user-agent": "parachute-pricing" },
+        signal: AbortSignal.timeout(5_000),
+        cache: "no-store",
+      });
+      if (r.ok) {
+        // [time, low, high, open, close, volume], newest first.
+        const rows = (await r.json()) as number[][];
+        const closes = rows.sort((a, b) => a[0] - b[0]).map((x) => x[4]);
+        realized24h = realizedVol(closes.slice(-25), 3_600);
+        realized7d = realizedVol(closes.slice(-169), 3_600);
+      }
+    } catch {
+      /* fall back to the floor */
+    }
+    const annualVol = Math.min(3, Math.max(floor, realized24h ?? 0, realized7d ?? 0));
+    const value = { annualVol, floor, realized24h, realized7d };
+    volCache = { at: Date.now(), value };
+    return value;
+  })().finally(() => (volPending = null));
+  return volPending;
+}
+
+export const quoteTtlSecs = () => num(process.env.QUOTE_TTL_SECS, 75);
 export const hermesUrl = () => process.env.HERMES_URL ?? "https://hermes.pyth.network";
 /** Hermes needs an API key (Bearer) since Pyth's Aug 2026 upgrade. Never sent to the browser. */
 export const hermesHeaders = (): Record<string, string> =>

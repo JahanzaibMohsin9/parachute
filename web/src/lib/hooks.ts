@@ -166,6 +166,57 @@ export function useTokenBalance(mint: PublicKey | undefined, refreshKey = 0) {
   return bal;
 }
 
+export interface ActivityRow {
+  kind: "bought" | "paid" | "expired";
+  time: number;
+  policy: string;
+  sig: string | null;
+  side: "long" | "short" | null;
+  trigger: number | null;
+  payout: number | null;
+  premium: number | null;
+  price?: number;
+  publishTime?: number;
+}
+
+export interface Activity {
+  stats: {
+    policiesSold: number;
+    policiesPaid: number;
+    activeCoverUsd: number;
+    vaultUsd: number;
+    sharePrice: number;
+    paidOutUsd: number;
+  };
+  activity: ActivityRow[];
+  payouts: ActivityRow[];
+}
+
+/** Protocol stats and recent on-chain activity (from /api/activity), refreshed every 20 seconds. */
+export function useActivity(refreshKey = 0) {
+  const [data, setData] = useState<Activity | null>(null);
+  useEffect(() => {
+    let stop = false;
+    const load = async () => {
+      try {
+        const r = await fetch("/api/activity", { cache: "no-store" });
+        if (!r.ok) return;
+        const j = (await r.json()) as Activity;
+        if (!stop) setData(j);
+      } catch {
+        /* keep the last data */
+      }
+    };
+    void load();
+    const id = setInterval(load, 20_000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, [refreshKey]);
+  return data;
+}
+
 /** The connected wallet's SOL balance in lamports, or null while unknown. */
 export function useSolBalance(refreshKey = 0) {
   const { connection } = useConnection();

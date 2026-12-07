@@ -31,6 +31,7 @@ interface QuoteResponse {
   fairUsd: number;
   floorUsd?: number;
   premiumUsd: number;
+  vol?: { annualVol: number; floor: number; realized24h: number | null; realized7d: number | null };
   error?: string;
 }
 
@@ -375,6 +376,7 @@ export function Protect({
           v={distance !== null ? `${pct(Math.abs(distance), 2)} ${distance < 0 ? "below" : "above"} now` : "…"}
         />
         <Row k="Chance it pays" v={quote ? pct(quote.probability, 2) : "…"} />
+        {quote?.vol && <Row k="SOL volatility used" v={volLabel(quote.vol)} sub />}
         {quote && !floorApplied && (
           <>
             <Row k="Fair value (chance × payout)" v={usd(quote.fairUsd)} sub />
@@ -406,6 +408,16 @@ export function Protect({
       </p>
     </section>
   );
+}
+
+function volLabel(v: NonNullable<QuoteResponse["vol"]>) {
+  const source =
+    v.annualVol <= v.floor + 1e-9
+      ? "floor"
+      : v.annualVol === v.realized7d
+        ? "realized, last 7 days"
+        : "realized, last 24h";
+  return `${pct(v.annualVol, 0)} a year (${source})`;
 }
 
 function Row({ k, v, sub }: { k: string; v: string; sub?: boolean }) {

@@ -9,7 +9,7 @@
 | Track | Perps & Prediction Markets (Solana hackathon, Dec 2026) |
 | Status | Live on devnet: program [`E7qgcz…FxJf`](https://explorer.solana.com/address/E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf?cluster=devnet), web app on Vercel, keeper paying touches against real Pyth prices |
 | Proof | 4 covers paid out automatically on real SOL price moves, each within ~5 seconds of the Pyth update ([below](#proof-it-works)) |
-| Tests | 28 passing: 10 Rust unit tests, 7 SDK tests, 11 end-to-end tests against the compiled program |
+| Tests | 30 passing: 10 Rust unit tests, 9 SDK tests, 11 end-to-end tests against the compiled program |
 | Stack | Anchor 1.2.2 (SBPF v3), Pyth Solana Receiver 2.0, ed25519 precompile, TypeScript SDK, Next.js 16 |
 
 ## The problem
@@ -61,6 +61,19 @@ flowchart TD
 
 The premium is the payout times the probability that the price touches the trigger before expiry. This uses the reflection principle for a driftless random walk: `P = 2·N(−|ln(trigger/spot)| / (σ√T))`. A load (25% by default) is added, the premium is never below 1% of the payout (at least $0.25), and cover with more than a 50% chance of paying is not sold. See [`sdk/src/pricing.ts`](sdk/src/pricing.ts).
 
+σ is the higher of an 80% floor and SOL's realized volatility over the last 24 hours and 7 days, measured from public hourly SOL-USD candles and refreshed every 15 minutes, so premiums rise when the market gets rough. The app shows which figure each quote used.
+
+What $100 of cover costs on a SOL long at the 80% floor (chance of a touch in brackets):
+
+| Leverage | Liquidation distance | 1 hour | 6 hours | 24 hours | 3 days |
+|---|---|---|---|---|---|
+| 3x | 30.8% | $1.00 (0.0%) | $1.00 (0.0%) | $1.00 (0.0%) | $1.00 (0.0%) |
+| 5x | 17.5% | $1.00 (0.0%) | $1.00 (0.0%) | $1.00 (0.0%) | $1.00 (0.8%) |
+| 10x | 7.5% | $1.00 (0.0%) | $1.00 (0.0%) | $7.83 (6.3%) | $35.31 (28.2%) |
+| 20x | 2.5% | $1.00 (0.3%) | $28.33 (22.7%) | not sold | not sold |
+
+Cover is cheap where a touch is unlikely and expensive where it is likely, which is the point: a 10x trader holding through a volatile day pays about 8% of the payout for a backstop. In a week when SOL's realized volatility is near 120%, the same 24-hour cover costs about $29. Regenerate the table with `npx tsx scripts/pricing-table.ts`.
+
 The quote server signs each quote. The program verifies that signature with Solana's native ed25519 precompile, so the server can set the price but cannot change anything else about the policy.
 
 ## Proof it works
@@ -76,7 +89,7 @@ These policies were paid by the keeper on devnet on 6 Dec 2026, against real SOL
 
 After the `BDN2yW…` payout, the app showed the policy as **Paid at $60.74** and the trader's balance as $108.94 ($100 − $11.06 premium + $20 payout). The keeper also expired finished covers after their grace period, and after a restart it re-checked every second of a 30-minute gap (1,804 prices, none missing).
 
-These demo covers were bought about 0.6% from the price so that a payout would happen during testing. Devnet runs with a 0.5% minimum distance for this reason; the default is 1%.
+These are demo setups: the covers were bought about 0.6% from the price so that a payout would happen while testing, which is why the premiums are high (a touch was likely). Devnet runs with a 0.5% minimum distance for this reason; the default is 1%. The live app lists every payout as it happens, with its transaction, under **Recent payouts**.
 
 To check any policy yourself: `npx tsx scripts/show-policy.ts <policy> [payout tx]`.
 
@@ -167,18 +180,18 @@ npm run dev                            # http://localhost:3000
 KEEPER_KEYPAIR=keys/admin.json HERMES_API_KEY=... RPC_URL=https://api.devnet.solana.com npm run keeper
 ```
 
-On devnet the app offers a **Burner Wallet** (an in-browser key that survives a refresh) and a **Get 100 test USDC** button that also tops up the wallet with devnet SOL for fees.
+On devnet the app offers a **Burner Wallet** (an in-browser key that survives a refresh) and a **Try it free** button that connects it and sends 100 test USDC plus a little devnet SOL for fees.
 
 ## Limits and roadmap
 
 This is a hackathon build: unaudited and capped. Known limits:
 
-- One market (SOL/USD) and a fixed volatility in pricing.
+- One market (SOL/USD). Volatility comes from exchange candles because Pyth offers no candle API; the touch itself is always settled on Pyth.
 - The quote signer is a hot key on the web server. A compromised signer could sell underpriced cover, but only within the per-policy and total liability caps.
 - A payout needs a keeper online within an hour of the touch, or before the cover's grace period ends.
 
 Next:
 
-- More markets (BTC, ETH, then any Pyth feed) and volatility taken from Pyth's own data.
+- More markets (BTC, ETH, then any Pyth feed), with volatility measured by the keeper from the Pyth prices it already streams.
 - A "Protect" button inside perp venues and wallets through Solana Actions.
 - Upgrade authority behind a multisig, an audit, then mainnet with small caps.

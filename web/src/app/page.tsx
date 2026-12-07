@@ -1,14 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { USDC_DECIMALS } from "@parachute/sdk";
+import type { WalletName } from "@solana/wallet-adapter-base";
+import { PROGRAM_ID, USDC_DECIMALS } from "@parachute/sdk";
 import { Protect } from "@/components/Protect";
 import { MyCover } from "@/components/MyCover";
 import { Vault } from "@/components/Vault";
-import { CLUSTER, usd } from "@/lib/env";
-import { useMyPolicies, useProtocol, useSolBalance, useSolPrice, useTokenBalance } from "@/lib/hooks";
+import { LiveActivity, StatsStrip } from "@/components/Activity";
+import { CLUSTER, explorerAddr, usd } from "@/lib/env";
+import { useActivity, useMyPolicies, useProtocol, useSolBalance, useSolPrice, useTokenBalance } from "@/lib/hooks";
 
 // The wallet button reads browser-only state, so render it on the client only.
 const WalletButton = dynamic(
@@ -16,18 +18,24 @@ const WalletButton = dynamic(
   { ssr: false },
 );
 
+const REPO_URL = "https://github.com/JahanzaibMohsin9/parachute";
+const BURNER = "Burner Wallet" as WalletName;
+
 export default function Home() {
   const [refreshKey, setRefreshKey] = useState(0);
   const bump = () => setRefreshKey((k) => k + 1);
   const [tab, setTab] = useState<"protect" | "vault">("protect");
-  const { publicKey } = useWallet();
+  const { publicKey, select } = useWallet();
   const { price, error: priceError } = useSolPrice();
   const { state: protocol, error } = useProtocol(refreshKey);
   const { list } = useMyPolicies(refreshKey);
   const usdc = useTokenBalance(protocol?.config.usdcMint, refreshKey);
   const sol = useSolBalance(refreshKey);
+  const activity = useActivity(refreshKey);
   const [faucetMsg, setFaucetMsg] = useState<string | null>(null);
   const [faucetBusy, setFaucetBusy] = useState(false);
+  const [trying, setTrying] = useState(false);
+  const protectRef = useRef<HTMLDivElement>(null);
 
   async function faucet() {
     if (!publicKey || faucetBusy) return;
@@ -56,11 +64,27 @@ export default function Home() {
     }
   }
 
+  // "Try it free": connect the in-browser burner wallet, fund it from the
+  // faucet, and bring the Protect form into view, pre-filled with a 10x long.
+  function tryIt() {
+    setTab("protect");
+    setTrying(true);
+    if (!publicKey) select(BURNER); // autoConnect connects it
+    protectRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  useEffect(() => {
+    if (!trying || !publicKey) return;
+    setTrying(false);
+    void faucet();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once when the wallet appears
+  }, [trying, publicKey]);
+
   return (
     <main>
       <header>
         <div className="brand">
-          <span className="logo">◓</span> Parachute
+          {/* eslint-disable-next-line @next/next/no-img-element -- a 26px SVG needs no optimizing */}
+          <img className="logo" src="/icon.svg" alt="" width={26} height={26} /> Parachute
           <span className={`net ${CLUSTER}`}>{CLUSTER === "devnet" ? "Devnet" : "Mainnet"}</span>
         </div>
         <div className="ticker">
@@ -90,7 +114,19 @@ export default function Home() {
             <span>automatically, in USDC, same minute</span>
           </li>
         </ol>
+        {CLUSTER === "devnet" && (!publicKey || trying || faucetBusy) && (
+          <div className="hero-cta">
+            <button className="primary" onClick={tryIt} disabled={faucetBusy}>
+              {faucetBusy ? "Funding your test wallet…" : "Try it free in 30 seconds"}
+            </button>
+            <span className="muted small">
+              Opens an in-browser devnet wallet with 100 test USDC. No install, no real money.
+            </span>
+          </div>
+        )}
       </div>
+
+      <StatsStrip data={activity} />
 
       {error && <div className="card warn">{error}</div>}
       {priceError && <div className="card warn">Live price unavailable: {priceError}</div>}
@@ -114,6 +150,7 @@ export default function Home() {
         </div>
       )}
 
+      <div ref={protectRef} />
       <nav className="tabs">
         <button className={tab === "protect" ? "on" : ""} onClick={() => setTab("protect")}>
           Protect
@@ -134,13 +171,30 @@ export default function Home() {
             onFaucet={CLUSTER === "devnet" ? faucet : undefined}
             faucetBusy={faucetBusy}
           />
-          <MyCover list={list} price={price} protocol={protocol} onChange={bump} />
+          <div className="stack">
+            <MyCover list={list} price={price} protocol={protocol} onChange={bump} />
+            <LiveActivity data={activity} />
+          </div>
         </div>
       ) : (
         <Vault protocol={protocol} usdcBalance={usdc} refreshKey={refreshKey} onChange={bump} />
       )}
 
       <footer className="muted small">
+        <div className="footer-links">
+          <a href={REPO_URL} target="_blank" rel="noreferrer">
+            Source on GitHub
+          </a>
+          <a href={explorerAddr(PROGRAM_ID.toBase58())} target="_blank" rel="noreferrer">
+            Program on Explorer
+          </a>
+          <a href={`${REPO_URL}#security`} target="_blank" rel="noreferrer">
+            Security model
+          </a>
+          <a href="https://pyth.network/price-feeds/crypto-sol-usd" target="_blank" rel="noreferrer">
+            Pyth SOL/USD
+          </a>
+        </div>
         Cover pays a fixed amount if the Pyth SOL/USD price touches your trigger during the window, whether or not your
         position was actually liquidated. It is a parametric product, not an insurance contract. Hackathon build: capped
         and unaudited.

@@ -45,16 +45,7 @@ export function MyCover({
   const [steps, setSteps] = useState<Step[]>([]);
   const [err, setErr] = useState<string | null>(null);
 
-  if (!wallet)
-    return (
-      <section className="card">
-        <h2>Your cover</h2>
-        <p className="muted">
-          Connect a wallet to see your cover here. On devnet, the Burner Wallet works in the browser with no setup:
-          the faucet gives it test USDC and SOL for fees.
-        </p>
-      </section>
-    );
+  if (!wallet) return null;
 
   async function claim(o: OwnedPolicy) {
     if (!wallet || !protocol) return;
