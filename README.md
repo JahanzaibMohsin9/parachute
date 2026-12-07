@@ -9,7 +9,7 @@
 | Track | Perps & Prediction Markets (Solana hackathon, Dec 2026) |
 | Status | Live on devnet: program [`E7qgcz…FxJf`](https://explorer.solana.com/address/E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf?cluster=devnet), web app on Vercel, keeper paying touches against real Pyth prices |
 | Proof | 4 covers paid out automatically on real SOL price moves, each within ~5 seconds of the Pyth update ([below](#proof-it-works)) |
-| Tests | 30 passing: 10 Rust unit tests, 9 SDK tests, 11 end-to-end tests against the compiled program |
+| Tests | 34 passing: 12 Rust unit tests, 9 SDK tests, 13 end-to-end tests against the compiled program |
 | Stack | Anchor 1.2.2 (SBPF v3), Pyth Solana Receiver 2.0, ed25519 precompile, TypeScript SDK, Next.js 16 |
 
 ## The problem
@@ -101,22 +101,24 @@ The program assumes the quote server, the keeper and every caller may be wrong o
 |---|---|
 | Forged or edited quote | The previous instruction must be a native ed25519 verification of exactly `domain ‖ config ‖ borsh(quote)` by the configured quote key, with every offset inside that instruction. |
 | Quote replay | The policy account is derived from `(buyer, nonce)`, so a second use fails. Quotes also expire and name their buyer. |
-| Buying cover after the touch (posting an old price during a crash) | `buy_cover` requires a fully verified Pyth price at most 20s old and at least 1% (devnet demo 0.5%) on the safe side of the trigger. The payout is also capped per policy. |
-| Fake or weak price data | The price account must be owned by the Pyth Receiver, fully verified (`VerificationLevel::Full`), for the configured feed and exponent. |
+| Buying cover after the touch (posting an old price during a crash) | `buy_cover` requires a fully verified Pyth price at most 20s old and at least 1% (devnet demo 0.5%) on the safe side of the trigger. The payout is also capped per policy. **Residual risk:** inside that 20s window, a buyer who sees the market fall can still post the slightly older price. The minimum distance, the confidence check and the per-policy cap limit what that is worth. |
+| Fake or weak price data | The price account must be owned by the Pyth Receiver, fully verified (`VerificationLevel::Full`), for the configured feed and exponent. Pyth's confidence interval must be within 2% of the price to sell cover and within 5% to pay it, so a print the publishers disagree on can't settle money. The keeper skips such prices and waits for the next one. |
 | A touch from before the cover started | `trigger` requires `start ≤ publish_time ≤ expiry`. |
 | A late touch racing `expire` | `trigger` accepts an in-window price until 10 minutes after expiry; `expire` only works after that. |
 | Payout sent to someone else | The payout account must be a USDC account owned by the policy owner. |
 | Vault insolvency | Caps on payout per policy, total liability as a share of the vault, and TVL. Withdrawals cannot touch reserved liability. |
 | Tying up the vault with cheap cover | The vault can only back so much at once, so the quote server keeps one buyer from filling it: far-away cover still costs at least 1% of the payout, and one wallet can hold at most 5 active covers and $300 of payouts. On devnet the faucet is rationed per wallet, per IP and globally (counted from its own on-chain history). |
 | First-deposit share inflation | The admin seeds the first deposit, and a deposit that rounds to zero shares is rejected. |
-| Admin key | It can pause new cover, change caps and rotate the quote signer. It cannot move vault funds, block payouts, or block withdrawals. |
+| Admin key | It can pause new cover, change caps and rotate the quote signer. The program bounds the risk settings: prices at most 60s old, cover at least 0.25% from the trigger, and liability at most 100% of the vault. It has no instruction to move vault funds, block payouts or block withdrawals. It is still trusted with pricing: through a quote signer it controls, it could sell itself underpriced cover, limited by the per-policy and liability caps. A multisig comes before mainnet. |
+| Reusing a quote | A quote can be used again only after its policy has been settled and closed, within the quote's 75-second life. It still needs a fresh price safely away from the trigger, so this only buys the same cover again at the quoted price. |
+| Underwriters exiting before a payout | Underwriters can withdraw unreserved USDC at any time. One who sees a payout coming could leave at the pre-payout share price and shift that loss to the others. A withdrawal delay is on the roadmap. |
 
 ### Program instructions
 
 | Instruction | Caller | What it does |
 |---|---|---|
 | `initialize` | admin | Creates the config, the USDC vault and the share mint |
-| `set_config` | admin | Pause, caps, quote signer |
+| `set_config` | admin | Pause, caps (within the program's bounds), quote signer |
 | `deposit` / `withdraw` | underwriters | USDC in for shares, or shares back for USDC (limited to unreserved funds; works while paused) |
 | `buy_cover` | trader | Verifies the signed quote and a fresh price, takes the premium, reserves the payout |
 | `trigger` | anyone | Verifies an in-window touch and pays the owner (works while paused) |
@@ -128,8 +130,8 @@ The program assumes the quote server, the keeper and every caller may be wrong o
 [`keeper/`](keeper/src/index.ts) streams Pyth prices and pays touches within seconds. It is built to keep paying through real-world failures:
 
 - **Missed seconds are recovered.** After a restart or a dropped stream it re-checks every second it missed (up to an hour) using Pyth Benchmarks, which returns a signed update for each second of a one-minute window per request.
-- **Failed payouts are retried** with backoff on the next touching price, and the temporary price accounts' rent is reclaimed even when a step fails.
-- **It runs anywhere.** It needs only a key with a little SOL for fees, and any number of keepers can run at once.
+- **Failed payouts are retried** with backoff on the next touching price, and if the Parachute transaction fails after the price was posted, the temporary price accounts are still closed and their rent reclaimed.
+- **It runs anywhere, with no special rights.** `trigger` and `expire` are permissionless, so the keeper needs only a key with a little SOL for fees (this deployment's has its own key, not the admin's), and any number of keepers can run at once.
 
 ## Repository
 
@@ -177,7 +179,8 @@ RPC_URL=https://api.devnet.solana.com npx tsx scripts/setup.ts
 cp web/.env.example web/.env.local     # add HERMES_API_KEY
 npm run dev                            # http://localhost:3000
 
-KEEPER_KEYPAIR=keys/admin.json HERMES_API_KEY=... RPC_URL=https://api.devnet.solana.com npm run keeper
+npx tsx scripts/fund-keeper.ts        # creates keys/keeper.json and funds it from the admin key
+KEEPER_KEYPAIR=keys/keeper.json HERMES_API_KEY=... RPC_URL=https://api.devnet.solana.com npm run keeper
 ```
 
 On devnet the app offers a **Burner Wallet** (an in-browser key that survives a refresh) and a **Try it free** button that connects it and sends 100 test USDC plus a little devnet SOL for fees.
@@ -189,6 +192,7 @@ This is a hackathon build: unaudited and capped. Known limits:
 - One market (SOL/USD). Volatility comes from exchange candles because Pyth offers no candle API; the touch itself is always settled on Pyth.
 - The quote signer is a hot key on the web server. A compromised signer could sell underpriced cover, but only within the per-policy and total liability caps.
 - A payout needs a keeper online within an hour of the touch, or before the cover's grace period ends.
+- Basis risk: cover follows Pyth's SOL/USD price, not your venue's mark price. It can pay when your position survives, or not pay when a venue's own price wicks further than Pyth's. Set the trigger with a margin.
 
 Next:
 

@@ -122,13 +122,13 @@ function balance(acct: PublicKey): bigint {
 }
 
 /** Write a Pyth PriceUpdateV2 account owned by the receiver program. */
-function priceAccount(price: bigint, publishTime: bigint, opts: { fullyVerified?: boolean; feedId?: string; expo?: number } = {}) {
+function priceAccount(price: bigint, publishTime: bigint, opts: { fullyVerified?: boolean; feedId?: string; expo?: number; conf?: bigint } = {}) {
   const pk = Keypair.generate().publicKey;
   const data = encodePriceUpdateV2(
     {
       feedId: opts.feedId ?? SOL_USD_FEED_ID,
       price,
-      conf: 5_000_000n,
+      conf: opts.conf ?? 5_000_000n,
       exponent: opts.expo ?? -8,
       publishTime,
       prevPublishTime: publishTime - 1n,
@@ -325,13 +325,15 @@ describe("parachute", () => {
     const pol = policyPda(trader.publicKey, q.nonce);
     const start = now();
     setTime(start + 3_600n);
-    const trig = (price: bigint, t: bigint, o: { fullyVerified?: boolean } = {}) =>
+    const trig = (price: bigint, t: bigint, o: { fullyVerified?: boolean; conf?: bigint } = {}) =>
       [triggerIx(pol, usdcMint.publicKey, accts.get("traderUsdc")!, priceAccount(price, t, o))];
 
     fails(trig(PX(136), now()), [keeper], "NotTouched");
     // A touch from before the cover started doesn't count.
     fails(trig(PX(120), start - 1n), [keeper], "OutsideWindow");
     fails(trig(PX(120), now(), { fullyVerified: false }), [keeper], "UnverifiedPrice");
+    // A price whose confidence interval is over 5% wide doesn't settle money.
+    fails(trig(PX(120), now(), { conf: PX(6.01) }), [keeper], "LowConfidence");
     // The payout must go to the policy owner's account, not the keeper's.
     const keeperUsdc = tokenAccount(keeper.publicKey, usdcMint.publicKey, "keeperUsdc");
     fails([triggerIx(pol, usdcMint.publicKey, keeperUsdc, priceAccount(PX(120), now()))], [keeper], "ConstraintTokenOwner");
@@ -382,6 +384,20 @@ describe("parachute", () => {
     assert.equal(config().totalLiability, liabilityBefore - a.payout);
     fails([triggerIx(pa, usdcMint.publicKey, accts.get("traderUsdc")!, priceAccount(PX(120), start + 10n))], [keeper], "PolicyNotActive");
     ok([closePolicyIx(trader.publicKey, a.nonce)], [trader]);
+  });
+
+  test("cover isn't sold on a price with a wide confidence interval", () => {
+    // 2% of $150 is $3.
+    fails(buyIxs(makeQuote(), priceAccount(PX(150), now(), { conf: PX(3.01) })), [trader], "LowConfidence");
+  });
+
+  test("the admin can't set risk settings past the program's bounds", () => {
+    fails([setConfigIx(admin.publicKey, { maxPriceAgeSecs: 3_600 })], [admin], "InvalidConfig");
+    fails([setConfigIx(admin.publicKey, { minDistanceBps: 0 })], [admin], "InvalidConfig");
+    fails([setConfigIx(admin.publicKey, { maxLiabilityBps: 10_001 })], [admin], "InvalidConfig");
+    ok([setConfigIx(admin.publicKey, { maxPriceAgeSecs: 15, minDistanceBps: 50 })], [admin]);
+    assert.equal(config().maxPriceAgeSecs, 15);
+    ok([setConfigIx(admin.publicKey, { maxPriceAgeSecs: 30, minDistanceBps: 100 })], [admin]);
   });
 
   test("pause blocks new cover and deposits; only the admin can pause", () => {

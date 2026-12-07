@@ -45,7 +45,10 @@ pub mod parachute {
     use super::*;
 
     pub fn initialize(ctx: Context<Initialize>, args: InitArgs) -> Result<()> {
-        require!(args.max_liability_bps <= BPS as u16, ParachuteError::InvalidQuote);
+        require!(
+            params_ok(args.max_liability_bps, args.min_distance_bps, args.max_price_age_secs),
+            ParachuteError::InvalidConfig
+        );
         let c = &mut ctx.accounts.config;
         c.admin = ctx.accounts.admin.key();
         c.quote_signer = args.quote_signer;
@@ -84,7 +87,6 @@ pub mod parachute {
             c.max_payout = v;
         }
         if let Some(v) = args.max_liability_bps {
-            require!(v <= BPS as u16, ParachuteError::InvalidQuote);
             c.max_liability_bps = v;
         }
         if let Some(v) = args.min_distance_bps {
@@ -93,6 +95,11 @@ pub mod parachute {
         if let Some(v) = args.max_price_age_secs {
             c.max_price_age_secs = v;
         }
+        // The admin can tune risk, but not past the program's bounds.
+        require!(
+            params_ok(c.max_liability_bps, c.min_distance_bps, c.max_price_age_secs),
+            ParachuteError::InvalidConfig
+        );
         Ok(())
     }
 
@@ -218,6 +225,7 @@ pub mod parachute {
             m.publish_time >= now - c.max_price_age_secs as i64,
             ParachuteError::StalePrice
         );
+        require!(conf_ok(m.price, m.conf, BUY_MAX_CONF_BPS), ParachuteError::LowConfidence);
         require!(
             is_safely_away(quote.side, m.price, quote.trigger_price, c.min_distance_bps),
             ParachuteError::TooCloseToTrigger
@@ -295,6 +303,7 @@ pub mod parachute {
         require!(m.exponent == p.expo, ParachuteError::WrongExponent);
         require!(in_window(m.publish_time, p.start_ts, p.expiry_ts), ParachuteError::OutsideWindow);
         require!(is_touched(p.side, m.price, p.trigger_price), ParachuteError::NotTouched);
+        require!(conf_ok(m.price, m.conf, TRIGGER_MAX_CONF_BPS), ParachuteError::LowConfidence);
 
         let payout = p.payout;
         let (price, publish_time) = (m.price, m.publish_time);

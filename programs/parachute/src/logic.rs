@@ -74,6 +74,37 @@ pub fn assets_for_shares(shares: u64, assets: u64, supply: u64) -> Result<u64, P
     u64::try_from(a).map_err(|_| ParachuteError::MathOverflow)
 }
 
+/// Bounds on the admin's risk settings. They keep a careless or compromised
+/// admin key from switching off the checks that stop cover being bought after
+/// the fact: prices may be at most a minute old, and cover is never sold
+/// closer than 0.25% to the trigger.
+pub const PRICE_AGE_SECS_MIN: u32 = 5;
+pub const PRICE_AGE_SECS_MAX: u32 = 60;
+pub const MIN_DISTANCE_BPS_FLOOR: u16 = 25;
+pub const MIN_DISTANCE_BPS_CEIL: u16 = 5_000;
+
+/// Are these risk settings inside the bounds above? Liability may be at most
+/// the whole vault (100%), and must allow some cover.
+pub fn params_ok(max_liability_bps: u16, min_distance_bps: u16, max_price_age_secs: u32) -> bool {
+    (1..=BPS as u16).contains(&max_liability_bps)
+        && (MIN_DISTANCE_BPS_FLOOR..=MIN_DISTANCE_BPS_CEIL).contains(&min_distance_bps)
+        && (PRICE_AGE_SECS_MIN..=PRICE_AGE_SECS_MAX).contains(&max_price_age_secs)
+}
+
+/// Pyth publishes a confidence interval with every price. Cover is only sold
+/// on a price whose interval is within 2% of the price...
+pub const BUY_MAX_CONF_BPS: u64 = 200;
+/// ...and paid on one within 5%: looser, because touches tend to happen when
+/// the market is moving fast, and a trader shouldn't lose a payout to a wide
+/// but honest interval. Wider than this, the publishers disagree too much for
+/// the price to settle money on; the keeper waits for the next one.
+pub const TRIGGER_MAX_CONF_BPS: u64 = 500;
+
+/// Is `conf` at most `max_bps` of `price`?
+pub fn conf_ok(price: i64, conf: u64, max_bps: u64) -> bool {
+    price > 0 && (conf as u128) * (BPS as u128) <= (price as u128) * (max_bps as u128)
+}
+
 /// Can the vault take on `extra` more liability? Total liability may not
 /// exceed `max_liability_bps` of the vault's assets.
 pub fn liability_ok(total_liability: u64, extra: u64, assets: u64, max_liability_bps: u16) -> bool {
@@ -113,6 +144,31 @@ mod tests {
         assert!(!is_safely_away(SIDE_LONG, 0, 100, 100));
         // Big Pyth-scale numbers (expo -8) don't overflow.
         assert!(is_safely_away(SIDE_LONG, 20_000_000_000, 15_000_000_000, 500));
+    }
+
+    #[test]
+    fn admin_bounds() {
+        assert!(params_ok(5_000, 100, 20));
+        assert!(params_ok(10_000, 25, 5));
+        assert!(params_ok(1, 5_000, 60));
+        assert!(!params_ok(0, 100, 20), "no cover at all");
+        assert!(!params_ok(10_001, 100, 20), "liability above the vault");
+        assert!(!params_ok(5_000, 0, 20), "cover at the trigger");
+        assert!(!params_ok(5_000, 24, 20));
+        assert!(!params_ok(5_000, 100, 61), "prices older than a minute");
+        assert!(!params_ok(5_000, 100, 4));
+        assert!(!params_ok(5_000, 100, u32::MAX));
+    }
+
+    #[test]
+    fn confidence() {
+        // $150.00000000 with a $3 interval is exactly 2%.
+        assert!(conf_ok(15_000_000_000, 300_000_000, BUY_MAX_CONF_BPS));
+        assert!(!conf_ok(15_000_000_000, 300_000_001, BUY_MAX_CONF_BPS));
+        assert!(conf_ok(15_000_000_000, 750_000_000, TRIGGER_MAX_CONF_BPS));
+        assert!(!conf_ok(15_000_000_000, 750_000_001, TRIGGER_MAX_CONF_BPS));
+        assert!(!conf_ok(0, 0, BUY_MAX_CONF_BPS));
+        assert!(conf_ok(i64::MAX, u64::MAX / 1_000, BUY_MAX_CONF_BPS), "no overflow");
     }
 
     #[test]

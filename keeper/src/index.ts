@@ -183,8 +183,12 @@ async function expireFinished() {
   }
 }
 
-function onPrice(price: bigint, publishTime: number, updateData: string) {
+/** The program only pays on a price whose confidence interval is within 5% of it (TRIGGER_MAX_CONF_BPS). */
+const confOk = (price: bigint, conf: bigint) => price > 0n && conf * 10_000n <= price * 500n;
+
+function onPrice(price: bigint, conf: bigint, publishTime: number, updateData: string) {
   if (publishTime > lastSeen) lastSeen = publishTime;
+  if (!confOk(price, conf)) return; // would fail with LowConfidence: wait for the next price
   for (const [key, p] of active) {
     if (inFlight.has(key) || (retry.get(key)?.at ?? 0) > Date.now()) continue;
     if (publishTime < p.startTs || publishTime > p.expiryTs) continue;
@@ -230,11 +234,11 @@ async function backfill(from: number, to: number) {
           const retryAfter = Number(r.headers.get("retry-after")) || 0;
           throw Object.assign(new Error(`Benchmarks ${r.status}`), { retryAfter });
         }
-        const updates = (await r.json()) as { binary: { data: string[] }; parsed: { price: { price: string; publish_time: number } }[] }[];
+        const updates = (await r.json()) as { binary: { data: string[] }; parsed: { price: { price: string; conf: string; publish_time: number } }[] }[];
         for (const u of updates) {
           const p = u.parsed?.[0]?.price;
           if (p && p.publish_time >= from && p.publish_time <= to) {
-            onPrice(BigInt(p.price), p.publish_time, u.binary.data[0]);
+            onPrice(BigInt(p.price), BigInt(p.conf), p.publish_time, u.binary.data[0]);
             checked++;
           }
         }
@@ -269,7 +273,7 @@ async function stream() {
         // Benchmarks trails live prices by a few seconds, so give it time to catch up.
         if (resumeFrom > 0 && t - resumeFrom > 1) setTimeout(() => void backfill(resumeFrom + 1, t - 1), 10_000);
       }
-      onPrice(BigInt(parsed.price.price), t, d.binary.data[0]);
+      onPrice(BigInt(parsed.price.price), BigInt(parsed.price.conf), t, d.binary.data[0]);
     } catch (e) {
       log("bad stream message:", (e as Error).message);
     }

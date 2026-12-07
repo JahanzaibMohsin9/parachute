@@ -54,6 +54,8 @@ const PROGRAM_ERRORS: [string, string][] = [
   ["NotTouched", "The price hasn't touched your trigger."],
   ["NotExpired", "This cover hasn't ended yet."],
   ["PolicyStillOpen", "Only settled cover can be closed."],
+  ["InvalidConfig", "Those risk settings are outside the program's bounds."],
+  ["LowConfidence", "Pyth's price is too uncertain right now (wide confidence interval). Try again in a moment."],
 ];
 
 export function friendlyError(e: unknown): string {

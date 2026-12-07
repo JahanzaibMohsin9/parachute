@@ -51,4 +51,9 @@ pub enum ParachuteError {
     NotExpired,
     #[msg("Only paid or expired policies can be closed")]
     PolicyStillOpen,
+    // New codes go last, so existing numbers never change.
+    #[msg("Risk settings are outside the program's bounds")]
+    InvalidConfig,
+    #[msg("Price confidence interval is too wide")]
+    LowConfidence,
 }
