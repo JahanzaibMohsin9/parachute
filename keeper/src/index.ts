@@ -13,9 +13,18 @@
 // wick it didn't see live still pays, as long as the cover's grace period
 // hasn't ended.
 //
+// Two modes:
+// - streaming (default): runs continuously and pays a touch within seconds;
+// - sweep (KEEPER_ONCE=1): checks every second since the last sweep, pays any
+//   touch, expires finished cover, saves where it got to and exits. Run it on
+//   a schedule (see .github/workflows/keeper.yml) where nothing can stay up.
+//   A second it couldn't check, or a payout that failed, is checked again by
+//   the next sweep.
+//
 // Env: RPC_URL, KEEPER_KEYPAIR (path to a JSON secret key), HERMES_URL,
 //      HERMES_API_KEY (also used for Benchmarks), BENCHMARKS_URL, PRIORITY_MICROLAMPORTS,
-//      DRY_RUN=1, KEEPER_STATE (default .keeper-state.json), BACKFILL_MAX_SECS (default 3600)
+//      DRY_RUN=1, KEEPER_STATE (default .keeper-state.json), BACKFILL_MAX_SECS (default 3600),
+//      KEEPER_ONCE=1
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Agent as HttpAgent } from "node:http";
@@ -52,6 +61,7 @@ const PRIORITY = Number(process.env.PRIORITY_MICROLAMPORTS ?? 50_000);
 const fromCaller = (p: string) => path.resolve(process.env.INIT_CWD ?? process.cwd(), p);
 const STATE_PATH = fromCaller(process.env.KEEPER_STATE ?? ".keeper-state.json");
 const BACKFILL_MAX_SECS = Number(process.env.BACKFILL_MAX_SECS ?? 3_600);
+const ONCE = process.env.KEEPER_ONCE === "1";
 
 const keypairPath = process.env.KEEPER_KEYPAIR;
 if (!keypairPath) throw new Error("Set KEEPER_KEYPAIR to a JSON secret key file");
@@ -93,6 +103,11 @@ const active = new Map<string, PolicyAccount>();
 const inFlight = new Set<string>();
 /** Backoff after a failed trigger, so a struggling RPC isn't hit on every price tick. */
 const retry = new Map<string, { at: number; failures: number }>();
+/** Triggers in progress, so a sweep can wait for them before it exits. */
+const pending = new Set<Promise<void>>();
+/** Sweep mode: the earliest second that still needs checking next time (a failed payout or an unreadable window). */
+let recheckFrom: number | null = null;
+const needRecheck = (t: number) => (recheckFrom = recheckFrom === null ? t : Math.min(recheckFrom, t));
 /** Latest Pyth publish time this keeper has checked policies against. */
 let lastSeen = existsSync(STATE_PATH) ? Number(JSON.parse(readFileSync(STATE_PATH, "utf8")).lastSeen ?? 0) : 0;
 const saveState = () => {
@@ -156,6 +171,7 @@ async function trigger(key: string, p: PolicyAccount, updateData: string, price:
     retry.set(key, { at: Date.now() + waitMs, failures });
     log(`trigger failed for ${key} (retry in ${waitMs / 1000}s):`, why(e));
     inFlight.delete(key);
+    needRecheck(publishTime);
   }
 }
 
@@ -192,7 +208,11 @@ function onPrice(price: bigint, conf: bigint, publishTime: number, updateData: s
   for (const [key, p] of active) {
     if (inFlight.has(key) || (retry.get(key)?.at ?? 0) > Date.now()) continue;
     if (publishTime < p.startTs || publishTime > p.expiryTs) continue;
-    if (touched(p, price)) void trigger(key, p, updateData, price, publishTime);
+    if (touched(p, price)) {
+      const t = trigger(key, p, updateData, price, publishTime);
+      pending.add(t);
+      void t.finally(() => pending.delete(t));
+    }
   }
 }
 
@@ -249,7 +269,10 @@ async function backfill(from: number, to: number) {
         else await sleep(Math.max(retryAfter * 1000, 500 * 2 ** attempt));
       }
     }
-    if (!done) missing += span + 1;
+    if (!done) {
+      missing += span + 1;
+      needRecheck(t);
+    }
     await sleep(250);
   }
   log(`backfill done: ${checked} prices checked${missing ? `, ${missing}s unavailable` : ""}`);
@@ -285,11 +308,26 @@ async function stream() {
   };
 }
 
+/** One pass for a scheduled run: check the gap since the last sweep, pay, expire, save, exit. */
+async function sweep() {
+  // Benchmarks trails live prices by a few seconds.
+  const to = Math.floor(Date.now() / 1000) - 15;
+  const from = lastSeen ? lastSeen + 1 : to - BACKFILL_MAX_SECS;
+  if (from > to) return log("nothing new to check");
+  await backfill(from, to);
+  await Promise.allSettled([...pending]);
+  await expireFinished();
+  lastSeen = recheckFrom !== null ? Math.max(from - 1, recheckFrom - 1) : to;
+  saveState();
+  log(`sweep done: checked up to ${lastSeen}${recheckFrom !== null ? ` (rechecking from ${recheckFrom} next time)` : ""}`);
+}
+
 async function main() {
-  log(`keeper ${keypair.publicKey.toBase58()} on ${RPC_URL}${DRY_RUN ? " (DRY RUN)" : ""}`);
+  log(`keeper ${keypair.publicKey.toBase58()} on ${RPC_URL}${DRY_RUN ? " (DRY RUN)" : ""}${ONCE ? " (sweep)" : ""}`);
   await loadConfig();
   await refreshPolicies();
   log(`${active.size} active policies`);
+  if (ONCE) return sweep();
   setInterval(
     () =>
       void refreshPolicies()
@@ -313,7 +351,11 @@ async function main() {
 }
 
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+main()
+  .then(() => {
+    if (ONCE) process.exit(0);
+  })
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });

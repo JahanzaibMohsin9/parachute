@@ -1,13 +1,13 @@
 # Parachute
 
-**Liquidation cover for perp traders on Solana.** Pick your liquidation price and pay a small premium. If SOL touches that price before the cover ends, a fully backed vault pays you a fixed amount in USDC within seconds. Pyth settles it on-chain. There is no claim to file.
+**Liquidation cover for perp traders on Solana.** Pick your liquidation price and pay a small premium. If SOL touches that price before the cover ends, a fully backed vault pays you a fixed amount in USDC, automatically. Pyth settles it on-chain. There is no claim to file.
 
-**[Try it on devnet →](https://parachute-seven.vercel.app)** No wallet setup needed: choose **Burner Wallet**, tap **Get 100 test USDC**, then **Protect**.
+**[Try it on devnet →](https://parachute-seven.vercel.app)** No wallet setup needed: tap **Try it free in 30 seconds** (an in-browser burner wallet, funded with 100 test USDC and a little devnet SOL), then **Protect**.
 
 | | |
 |---|---|
 | Track | Perps & Prediction Markets (Solana hackathon, Dec 2026) |
-| Status | Live on devnet: program [`E7qgcz…FxJf`](https://explorer.solana.com/address/E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf?cluster=devnet), web app on Vercel, keeper paying touches against real Pyth prices |
+| Status | Live on devnet: program [`E7qgcz…FxJf`](https://explorer.solana.com/address/E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf?cluster=devnet), web app on Vercel, keeper paying touches against real Pyth prices (a scheduled sweep, [below](#the-keeper)) |
 | Proof | 4 covers paid out automatically on real SOL price moves, each within ~5 seconds of the Pyth update ([below](#proof-it-works)) |
 | Tests | 34 passing: 12 Rust unit tests, 9 SDK tests, 13 end-to-end tests against the compiled program |
 | Stack | Anchor 1.2.2 (SBPF v3), Pyth Solana Receiver 2.0, ed25519 precompile, TypeScript SDK, Next.js 16 |
@@ -127,7 +127,12 @@ The program assumes the quote server, the keeper and every caller may be wrong o
 
 ## The keeper
 
-[`keeper/`](keeper/src/index.ts) streams Pyth prices and pays touches within seconds. It is built to keep paying through real-world failures:
+[`keeper/`](keeper/src/index.ts) pays touched cover and expires finished cover. It runs in two modes:
+
+- **Streaming** (`npm run keeper`): follows Pyth prices live and pays a touch within seconds. This is how the four payouts [above](#proof-it-works) were made.
+- **Sweep** (`KEEPER_ONCE=1`): checks every second since the last sweep against signed Pyth Benchmarks updates, pays what was touched, then exits. The devnet deployment runs it [every five minutes on GitHub Actions](.github/workflows/keeper.yml), so there is no server to keep up and payouts land within minutes. A touch stays payable until 10 minutes after the cover ends, and a late or failed run is re-checked by the next one.
+
+It is built to keep paying through real-world failures:
 
 - **Missed seconds are recovered.** After a restart or a dropped stream it re-checks every second it missed (up to an hour) using Pyth Benchmarks, which returns a signed update for each second of a one-minute window per request.
 - **Failed payouts are retried** with backoff on the next touching price, and if the Parachute transaction fails after the price was posted, the temporary price accounts are still closed and their rent reclaimed.
@@ -181,6 +186,7 @@ npm run dev                            # http://localhost:3000
 
 npx tsx scripts/fund-keeper.ts        # creates keys/keeper.json and funds it from the admin key
 KEEPER_KEYPAIR=keys/keeper.json HERMES_API_KEY=... RPC_URL=https://api.devnet.solana.com npm run keeper
+# or one sweep and exit, as the GitHub Actions workflow does: add KEEPER_ONCE=1
 ```
 
 On devnet the app offers a **Burner Wallet** (an in-browser key that survives a refresh) and a **Try it free** button that connects it and sends 100 test USDC plus a little devnet SOL for fees.
@@ -199,3 +205,7 @@ Next:
 - More markets (BTC, ETH, then any Pyth feed), with volatility measured by the keeper from the Pyth prices it already streams.
 - A "Protect" button inside perp venues and wallets through Solana Actions.
 - Upgrade authority behind a multisig, an audit, then mainnet with small caps.
+
+## License
+
+[MIT](LICENSE)

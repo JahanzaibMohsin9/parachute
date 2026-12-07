@@ -5,7 +5,7 @@ import "./globals.css";
 
 const title = "Parachute: price-touch cover for perp traders";
 const description =
-  "If SOL touches your liquidation price, you get paid automatically, in the same minute. Settled by Pyth on Solana, paid by a fully backed vault, no claims.";
+  "If SOL touches your liquidation price, you get paid automatically in USDC, within minutes. Settled by Pyth on Solana, paid by a fully backed vault, no claims.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://parachute-seven.vercel.app"),

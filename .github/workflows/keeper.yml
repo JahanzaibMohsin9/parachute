@@ -1,0 +1,65 @@
+# Keeper sweep for the devnet deployment.
+#
+# Every few minutes, checks each second of Pyth SOL/USD since the last sweep
+# (signed updates from Pyth Benchmarks), pays any active cover that was
+# touched, and expires finished cover. GitHub runs schedules every 5 minutes
+# at best, often later; a touch is payable until 10 minutes after the cover
+# ends, and every missed second is re-checked, so nothing is lost to a late
+# run. A continuously running keeper (npm run keeper) pays within seconds.
+#
+# Secrets: KEEPER_SECRET (JSON secret key of a small fee-paying key; trigger
+# and expire are permissionless, so it has no special rights) and
+# HERMES_API_KEY (Pyth API key, used for Benchmarks).
+name: Keeper sweep
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: keeper
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install the keeper and SDK
+        run: npm ci --workspace keeper --workspace sdk --ignore-scripts --no-audit --no-fund
+
+      # Where the last sweep stopped (one small JSON file).
+      - uses: actions/cache/restore@v4
+        with:
+          path: keeper-state.json
+          key: keeper-state-${{ github.run_id }}
+          restore-keys: keeper-state-
+
+      - name: Sweep
+        env:
+          KEEPER_SECRET: ${{ secrets.KEEPER_SECRET }}
+          HERMES_API_KEY: ${{ secrets.HERMES_API_KEY }}
+          RPC_URL: https://api.devnet.solana.com
+          KEEPER_ONCE: "1"
+          KEEPER_STATE: keeper-state.json
+        run: |
+          umask 077
+          printf '%s' "$KEEPER_SECRET" > "$RUNNER_TEMP/keeper.json"
+          KEEPER_KEYPAIR="$RUNNER_TEMP/keeper.json" npm run keeper
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: keeper-state.json
+          key: keeper-state-${{ github.run_id }}

@@ -97,7 +97,7 @@ export default function Home() {
       <div className="hero">
         <h1>Don&apos;t get wicked out.</h1>
         <p>
-          Price-touch cover for perp traders. If SOL hits your liquidation price, you get paid in the same minute.
+          Price-touch cover for perp traders. If SOL hits your liquidation price, you get paid automatically, within minutes.
           Settled by Pyth, paid by a fully backed vault, no claims.
         </p>
         <ol className="how">
@@ -111,7 +111,7 @@ export default function Home() {
           </li>
           <li>
             <b>SOL touches it? You&apos;re paid</b>
-            <span>automatically, in USDC, same minute</span>
+            <span>automatically, in USDC, within minutes</span>
           </li>
         </ol>
         {CLUSTER === "devnet" && (!publicKey || trying || faucetBusy) && (

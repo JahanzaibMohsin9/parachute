@@ -395,6 +395,26 @@ export function Protect({
             <div className="num accent">{payoutNum > 0 ? usd(payoutNum) : "…"}</div>
           </div>
         </div>
+        {quote && trigger && !formErr && (
+          <div className="outcomes">
+            <div className="muted small">
+              If SOL {side === "long" ? "falls" : "rises"} to {usd(trigger)} within{" "}
+              {DURATIONS.find((d) => d.secs === duration)?.label ?? "the window"}:
+            </div>
+            <div className="outcome bad">
+              <b>Without Parachute</b>
+              <span>Liquidated. Your margin is gone.</span>
+            </div>
+            <div className="outcome good">
+              <b>With Parachute</b>
+              <span>
+                Still liquidated, but {usd(payoutNum)} USDC lands in your wallet within minutes (
+                {usd(payoutNum - quote.premiumUsd)} after the premium).
+              </span>
+            </div>
+            <div className="muted small">If it doesn&apos;t, your position carries on and the cover cost {usd(quote.premiumUsd)}.</div>
+          </div>
+        )}
         {formErr && <div className="error">{formErr}</div>}
         {!formErr && quoteErr && <div className="error">{quoteErr}</div>}
         {!wallet && quote && <div className="muted small">Indicative price. Connect a wallet to lock it in.</div>}
@@ -411,12 +431,13 @@ export function Protect({
 }
 
 function volLabel(v: NonNullable<QuoteResponse["vol"]>) {
+  const r7 = v.realized7d ?? 0;
+  const r24 = v.realized24h ?? 0;
+  const top = Math.max(r7, r24);
   const source =
     v.annualVol <= v.floor + 1e-9
       ? "floor"
-      : v.annualVol === v.realized7d
-        ? "realized, last 7 days"
-        : "realized, last 24h";
+      : `realized, last ${r7 >= r24 ? "7 days" : "24h"}${v.annualVol < top - 1e-9 ? `, capped from ${pct(top, 0)}` : ""}`;
   return `${pct(v.annualVol, 0)} a year (${source})`;
 }
 
