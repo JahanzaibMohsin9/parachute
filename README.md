@@ -130,7 +130,7 @@ The program assumes the quote server, the keeper and every caller may be wrong o
 [`keeper/`](keeper/src/index.ts) pays touched cover and expires finished cover. It runs in two modes:
 
 - **Streaming** (`npm run keeper`): follows Pyth prices live and pays a touch within seconds. This is how the four payouts [above](#proof-it-works) were made.
-- **Sweep** (`KEEPER_ONCE=1`): checks every second since the last sweep against signed Pyth Benchmarks updates, pays what was touched, then exits. The devnet deployment runs it [every five minutes on GitHub Actions](.github/workflows/keeper.yml), so there is no server to keep up and payouts land within minutes. A touch stays payable until 10 minutes after the cover ends, and a late or failed run is re-checked by the next one.
+- **Sweep** (`KEEPER_ONCE=1`): checks every second since the last sweep against signed Pyth Benchmarks updates, pays what was touched, then exits. The devnet deployment runs it [about once a minute on GitHub Actions](.github/workflows/keeper.yml), so there is no server to keep up and payouts land within minutes. A touch stays payable until 10 minutes after the cover ends, and a late or failed run is re-checked by the next one.
 
 It is built to keep paying through real-world failures:
 

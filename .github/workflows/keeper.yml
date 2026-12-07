@@ -1,11 +1,13 @@
 # Keeper sweep for the devnet deployment.
 #
-# Every few minutes, checks each second of Pyth SOL/USD since the last sweep
-# (signed updates from Pyth Benchmarks), pays any active cover that was
-# touched, and expires finished cover. GitHub runs schedules every 5 minutes
-# at best, often later; a touch is payable until 10 minutes after the cover
-# ends, and every missed second is re-checked, so nothing is lost to a late
-# run. A continuously running keeper (npm run keeper) pays within seconds.
+# About once a minute, checks each second of Pyth SOL/USD since the last
+# sweep (signed updates from Pyth Benchmarks), pays any active cover that was
+# touched, and expires finished cover. Each run sweeps for ~55 minutes, then
+# starts the next run itself; the hourly schedule restarts the chain if it
+# ever breaks (GitHub's schedules can run late). A touch is payable until 10
+# minutes after the cover ends, and every missed second is re-checked, so a
+# gap between runs loses nothing. A streaming keeper (npm run keeper) pays
+# within seconds.
 #
 # Secrets: KEEPER_SECRET (JSON secret key of a small fee-paying key; trigger
 # and expire are permissionless, so it has no special rights) and
@@ -14,7 +16,7 @@ name: Keeper sweep
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -23,11 +25,12 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write # to start the next run
 
 jobs:
   sweep:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -56,10 +59,23 @@ jobs:
         run: |
           umask 077
           printf '%s' "$KEEPER_SECRET" > "$RUNNER_TEMP/keeper.json"
-          KEEPER_KEYPAIR="$RUNNER_TEMP/keeper.json" npm run keeper
+          export KEEPER_KEYPAIR="$RUNNER_TEMP/keeper.json"
+          end=$((SECONDS + 55 * 60))
+          while [ "$SECONDS" -lt "$end" ]; do
+            start=$SECONDS
+            npm run keeper --silent || echo "sweep failed; the next one re-checks"
+            rest=$((60 - (SECONDS - start)))
+            if [ "$rest" -gt 0 ]; then sleep "$rest"; fi
+          done
 
       - uses: actions/cache/save@v4
         if: always()
         with:
           path: keeper-state.json
           key: keeper-state-${{ github.run_id }}
+
+      - name: Start the next run
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run keeper.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
