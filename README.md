@@ -39,6 +39,10 @@ A Solana program cannot read past transactions, and a closed position looks the 
 - **No moral hazard.** Getting yourself liquidated on purpose earns nothing; only the market price matters.
 - **Works with any venue.** The cover is tied to a price, not to an account on one exchange, so it sits in the wallet next to a Phoenix position.
 
+### Why not just lower leverage?
+
+Lower leverage also survives wicks, but it ties up more margin for as long as the position is open, and it shrinks the gain on every move. Cover is bought for a window: a CPI print, an FOMC meeting, a thin weekend, a night asleep. The trader keeps their leverage for the trade, and if a wick takes the position, the payout is capital to get back in. The app shows the chance of a touch next to the premium, so when a touch is likely the cost says so, and lowering leverage is the cheaper choice.
+
 ## Why Solana
 
 - **Pyth publishes every 400ms** and verifying a signed update on-chain is cheap, so the payout can follow a wick within seconds instead of going through a claims process.
@@ -105,7 +109,7 @@ The program assumes the quote server, the keeper and every caller may be wrong o
 |---|---|
 | Forged or edited quote | The previous instruction must be a native ed25519 verification of exactly `domain ‖ config ‖ borsh(quote)` by the configured quote key, with every offset inside that instruction. |
 | Quote replay | The policy account is derived from `(buyer, nonce)`, so a second use fails. Quotes also expire and name their buyer. |
-| Buying cover after the touch (posting an old price during a crash) | `buy_cover` requires a fully verified Pyth price at most 20s old and at least 1% (devnet demo 0.5%) on the safe side of the trigger. The payout is also capped per policy. **Residual risk:** inside that 20s window, a buyer who sees the market fall can still post the slightly older price. The minimum distance, the confidence check and the per-policy cap limit what that is worth. |
+| Buying cover after the touch (posting an old price during a crash) | `buy_cover` requires a fully verified Pyth price at most 20s old and at least 1% (devnet demo 0.5%) on the safe side of the trigger. The payout is also capped per policy. **Residual risk:** inside that 20s window, a buyer who sees the market fall can still post the slightly older price. The minimum distance, the confidence check and the per-policy cap limit what that is worth. A quote also stays valid for 75 seconds, so a buyer can hold one and buy only if the price moves toward the trigger in that time; the same limits apply. The fix, on the roadmap, is to sign the spot price into the quote and require the on-chain price at purchase to be at least as far from the trigger. |
 | Fake or weak price data | The price account must be owned by the Pyth Receiver, fully verified (`VerificationLevel::Full`), for the configured feed and exponent. Pyth's confidence interval must be within 2% of the price to sell cover and within 5% to pay it, so a print the publishers disagree on can't settle money. The keeper skips such prices and waits for the next one. |
 | A touch from before the cover started | `trigger` requires `start ≤ publish_time ≤ expiry`. |
 | A late touch racing `expire` | `trigger` accepts an in-window price until 10 minutes after expiry; `expire` only works after that. |
@@ -208,6 +212,7 @@ Next:
 
 - More markets (BTC, ETH, then any Pyth feed), with volatility measured by the keeper from the Pyth prices it already streams.
 - A "Protect" button inside perp venues and wallets through Solana Actions.
+- A withdrawal delay for underwriters, and the quoted spot price checked on-chain at purchase.
 - Upgrade authority behind a multisig, an audit, then mainnet with small caps.
 
 ## License
