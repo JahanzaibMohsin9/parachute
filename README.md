@@ -91,7 +91,7 @@ After the `BDN2yW…` payout, the app showed the policy as **Paid at $60.74** an
 
 These are demo setups: the covers were bought about 0.6% from the price so that a payout would happen while testing, which is why the premiums are high (a touch was likely). Devnet runs with a 0.5% minimum distance for this reason; the default is 1%. The live app lists every payout as it happens, with its transaction, under **Recent payouts**.
 
-To check any policy yourself: `npx tsx scripts/show-policy.ts <policy> [payout tx]`.
+To check any policy yourself: `npx tsx scripts/show-policy.ts <policy> [payout tx]`. To see the deployed program refuse out-of-bounds admin settings (simulated, nothing sent): `npx tsx scripts/check-bounds.ts`.
 
 ## Security
 
