@@ -1,0 +1,111 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import nacl from "tweetnacl";
+import {
+  ACCOUNT_DISC,
+  IX,
+  bytesToHex,
+  decodePriceUpdateV2,
+  encodePriceUpdateV2,
+  estimateLiquidationPrice,
+  quoteFromJson,
+  quoteMessage,
+  quotePremium,
+  quoteToJson,
+  signQuote,
+  toPythUnits,
+  touchProbability,
+  type Quote,
+} from "./index.ts";
+
+const sha8 = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+
+test("instruction discriminators match Anchor's sha256('global:<name>')", () => {
+  const names: Record<keyof typeof IX, string> = {
+    initialize: "initialize",
+    setConfig: "set_config",
+    deposit: "deposit",
+    withdraw: "withdraw",
+    buyCover: "buy_cover",
+    trigger: "trigger",
+    expire: "expire",
+    closePolicy: "close_policy",
+  };
+  for (const [k, n] of Object.entries(names)) assert.equal(IX[k as keyof typeof IX], sha8(`global:${n}`), n);
+  for (const [k, v] of Object.entries(ACCOUNT_DISC)) assert.equal(v, sha8(`account:${k}`), k);
+});
+
+const vectorQuote: Quote = {
+  buyer: new PublicKey(new Uint8Array(32).fill(7)),
+  feedId: "ef".repeat(32),
+  side: 1,
+  triggerPrice: -12_345_678_901n,
+  expo: -8,
+  payout: 50_000_000n,
+  premium: 3_250_000n,
+  durationSecs: 86_400,
+  validUntil: 1_765_000_000n,
+  nonce: 0xdeadbeefcafen,
+};
+
+test("quote message is byte-identical to the Rust program's", () => {
+  // Printed by `cargo test dump_quote_message -- --nocapture`.
+  const rust =
+    "5041524143485554455f51554f54455f563103030303030303030303030303030303030303030303030303030303030303030707070707070707070707070707070707070707070707070707070707070707efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef01cbe32320fdfffffff8ffffff80f0fa020000000050973100000000008051010040c3336900000000fecaefbeadde0000";
+  const config = new PublicKey(new Uint8Array(32).fill(3));
+  assert.equal(bytesToHex(quoteMessage(config, vectorQuote)), rust);
+});
+
+test("quote signature verifies and survives a JSON round trip", () => {
+  const signer = Keypair.generate();
+  const config = Keypair.generate().publicKey;
+  const sig = signQuote(config, vectorQuote, signer.secretKey);
+  const back = quoteFromJson(JSON.parse(JSON.stringify(quoteToJson(vectorQuote))));
+  assert.deepEqual(back, vectorQuote);
+  assert.ok(nacl.sign.detached.verify(quoteMessage(config, back), sig, signer.publicKey.toBytes()));
+});
+
+test("PriceUpdateV2 encode/decode round trip", () => {
+  const m = {
+    feedId: "ef".repeat(32),
+    price: 15_012_345_678n,
+    conf: 1_000_000n,
+    exponent: -8,
+    publishTime: 1_765_000_000n,
+    prevPublishTime: 1_764_999_999n,
+    emaPrice: 15_000_000_000n,
+    emaConf: 900_000n,
+  };
+  const d = decodePriceUpdateV2(encodePriceUpdateV2(m));
+  assert.equal(d.fullyVerified, true);
+  assert.deepEqual(d.message, m);
+  assert.equal(decodePriceUpdateV2(encodePriceUpdateV2(m, { fullyVerified: false })).fullyVerified, false);
+});
+
+test("touch probability behaves", () => {
+  // Same distance, longer window, more likely.
+  assert.ok(touchProbability(150, 135, 0.8, 86_400) > touchProbability(150, 135, 0.8, 3_600));
+  // Closer trigger, more likely.
+  assert.ok(touchProbability(150, 145, 0.8, 86_400) > touchProbability(150, 135, 0.8, 86_400));
+  // Up and down are symmetric in log space.
+  const down = touchProbability(100, 90, 0.8, 86_400);
+  const up = touchProbability(100, 100 / 0.9, 0.8, 86_400);
+  assert.ok(Math.abs(down - up) < 1e-9);
+  // A 10% move in 24h at 80% vol: roughly 2 * N(-2.5) ~ 1.3%.
+  assert.ok(down > 0.005 && down < 0.03, `got ${down}`);
+});
+
+test("premium adds the load, respects the floor, refuses near triggers", () => {
+  const q = quotePremium(150, 135, 100, 86_400, { annualVol: 0.8, loadBps: 2500, minPremiumUsd: 0.25, maxProbability: 0.5 });
+  assert.ok(q.premiumUsd >= q.fairUsd * 1.25 - 0.01);
+  assert.ok(q.premiumUsd >= 0.25);
+  assert.throws(() => quotePremium(150, 149.9, 100, 86_400));
+});
+
+test("liquidation estimate and Pyth units", () => {
+  assert.ok(Math.abs(estimateLiquidationPrice(150, 10, "long") - 150 * (1 - 0.075)) < 1e-9);
+  assert.ok(Math.abs(estimateLiquidationPrice(150, 10, "short") - 150 * (1 + 0.075)) < 1e-9);
+  assert.equal(toPythUnits(150.12345678, -8), 15_012_345_678n);
+});

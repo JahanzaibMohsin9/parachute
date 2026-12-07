@@ -1,0 +1,19 @@
+{
+  "name": "keeper",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@parachute/sdk": "0.1.0",
+    "@pythnetwork/hermes-client": "^3.1.0",
+    "@pythnetwork/pyth-solana-receiver": "^0.17.0",
+    "@coral-xyz/anchor": "^0.29.0",
+    "@solana/web3.js": "^1.99.0",
+    "@solana/spl-token": "^0.4.15",
+    "tsx": "^4.23.0",
+    "bs58": "^6.0.0"
+  }
+}

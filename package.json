@@ -1,0 +1,29 @@
+{
+  "name": "parachute",
+  "private": true,
+  "workspaces": [
+    "sdk",
+    "keeper",
+    "web"
+  ],
+  "scripts": {
+    "test:unit": "node --import tsx --test sdk/src/*.test.ts",
+    "test:program": "node --import tsx --test tests/*.test.ts",
+    "keeper": "npm --workspace keeper run start",
+    "dev": "npm --workspace web run dev"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "litesvm": "0.8.0",
+    "tsx": "^4.23.0",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.99.0"
+  },
+  "overrides": {
+    "jito-ts": {
+      "@solana/web3.js": "$@solana/web3.js"
+    }
+  }
+}

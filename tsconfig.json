@@ -1,0 +1,1 @@
+{ "extends": "./tsconfig.base.json", "include": ["sdk/src", "tests", "keeper/src", "scripts"] }
