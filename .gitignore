@@ -11,3 +11,6 @@ keys/
 .vercel
 .env*
 !.env.example
+
+# Internal working notes
+internal/
