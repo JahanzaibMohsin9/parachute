@@ -45,20 +45,16 @@ A Solana program cannot read past transactions, and a closed position looks the 
 ## How it works
 
 ```mermaid
-flowchart LR
-    T([Trader]) -->|trigger, payout, window| Q[Quote API]
-    Q -->|signed quote| T
-    T -->|one approval| B
-    subgraph B [Buy transaction bundle]
-        direction TB
-        B1[Post fresh Pyth price] --> B2[ed25519 quote check + buy_cover] --> B3[Reclaim temporary rent]
-    end
-    B2 -->|premium in, payout reserved| V[(USDC vault)]
-    P[Pyth price stream] --> K[Keeper]
-    K -->|price touches trigger| TR[Post that update + trigger]
-    TR -->|verified| V
-    V -->|USDC payout| T
-    U([Underwriters]) <-->|deposit and withdraw| V
+flowchart TD
+    T(["Trader"]) -->|"1. trigger, payout, window"| Q["Quote API<br/>prices the touch, signs the quote"]
+    Q -->|"2. signed quote"| T
+    T -->|"3. one wallet approval"| BUY["Post a fresh Pyth price,<br/>ed25519 quote check + buy_cover"]
+    BUY -->|"premium in, payout reserved"| V[("USDC vault")]
+    U(["Underwriters"]) -->|"deposit USDC for shares"| V
+    P["Pyth price stream"] --> K["Keeper<br/>(anyone can run one)"]
+    K -->|"4. price touches the trigger"| TR["Post that signed price<br/>+ trigger"]
+    TR -->|"program verifies the touch"| V
+    V -->|"5. USDC payout, same transaction"| T
 ```
 
 ### Pricing
