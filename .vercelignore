@@ -1,0 +1,13 @@
+# Never upload keys, local env files or build output to Vercel.
+keys/
+*.keypair.json
+.env
+.env.local
+**/.env.local
+.keeper-state.json
+target/
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+*.tsbuildinfo

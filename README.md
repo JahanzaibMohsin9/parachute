@@ -3,6 +3,8 @@
 **Price-touch cover for perp traders on Solana.** Tap "Protect this position" and pay a small premium. If the SOL price touches your liquidation price before the cover ends, a fully backed vault pays you a fixed USDC amount automatically. Pyth settles it. There's no claim and no proof of liquidation.
 
 > Built for the Solana Foundation *Perps and Prediction Markets* hackathon (Dec 2026).
+>
+> **Try it on devnet: https://parachute-seven.vercel.app** (pick "Burner Wallet", tap "Get 100 test USDC", then Protect).
 
 ## Why
 

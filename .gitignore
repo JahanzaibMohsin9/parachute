@@ -7,3 +7,7 @@ target/
 keys/
 .keeper-state.json
 *.tsbuildinfo
+
+.vercel
+.env*
+!.env.example

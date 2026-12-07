@@ -62,16 +62,16 @@ The README has the full threat model. In short:
 
 ## Links (fill in)
 
-- GitHub:
-- Live demo:
+- GitHub: https://github.com/JahanzaibMohsin9/parachute
+- Live demo: https://parachute-seven.vercel.app (devnet; pick "Burner Wallet", tap "Get 100 test USDC", then Protect)
 - Video (3 min, follow the script in README.md):
 - Devnet program: `E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf` (https://explorer.solana.com/address/E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf?cluster=devnet)
 - A live payout: SOL wicked to $61.5091 against a $61.5616 trigger, and the keeper paid $10 USDC from the vault about 5 seconds after Pyth published it, with no claim filed (https://explorer.solana.com/tx/43VCQZfSm73B4MMzLpquC9UpEUpbQssF6kHKkoGwQdYLvYDVegwDDMJxmiH4hFjzsG1SmidSEGBRoNZ2kVLWmApB?cluster=devnet)
 
 ## Checklist before submitting
 
-1. Push the repo to GitHub. `keys/`, `.env`, `.env.local`, `target/` and `node_modules` are gitignored (`web/.env.example` is meant to be pushed). Check `git status` before the first push.
-2. Deploy `web/` (for example to Vercel, with root `web`). Set the env vars from `web/.env.example`:
+1. Done: pushed to GitHub. `keys/`, `.env`, `.env.local`, `target/` and `node_modules` are gitignored (`web/.env.example` is meant to be pushed). Check `git status` before the first push.
+2. Done: deployed to Vercel (project `parachute`, root `web`, Node 24, secrets stored as sensitive). To redeploy after changes: `vercel deploy --prod` from the repo root; `.vercelignore` keeps `keys/` and env files out of the upload. Set the env vars from `web/.env.example`:
    - `HERMES_API_KEY`
    - `QUOTE_SIGNER_SECRET`: the contents of `keys/quote-signer.json` (a JSON byte array), because file paths don't work there.
    - `FAUCET_MINT_AUTHORITY_SECRET`: the contents of `keys/faucet.json` (created by setup). Devnet only: it is the test USDC mint authority and holds a little devnet SOL for gas drips. The admin key never goes on the host.
