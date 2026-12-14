@@ -207,7 +207,7 @@ This is a hackathon build: unaudited and capped. Known limits:
 - One market (SOL/USD). Volatility comes from exchange candles because Pyth offers no candle API; the touch itself is always settled on Pyth.
 - The quote signer is a hot key on the web server. A compromised signer could sell underpriced cover, but only within the per-policy and total liability caps.
 - A payout needs a keeper online within an hour of the touch, or before the cover's grace period ends.
-- **The devnet demo currently runs on that fallback.** After submissions closed, our Pyth API key lost access to SOL/USD, so on 14 Dec 2026 we added it to restore the demo. Those accounts update about every 15–40 seconds rather than every 400ms, so a purchase may wait for the next update, and a wick that comes and goes between two updates may not pay. With Hermes and Benchmarks access, every second is checked.
+- **The devnet demo currently runs on that fallback.** Those accounts update about every 15–40 seconds rather than every 400ms, so a purchase may wait for the next update, and a wick that comes and goes between two updates may not pay. With Hermes and Benchmarks access, every second is checked.
 - Basis risk: cover follows Pyth's SOL/USD price, not your venue's mark price. It can pay when your position survives, or not pay when a venue's own price wicks further than Pyth's. Set the trigger with a margin.
 
 Next:
