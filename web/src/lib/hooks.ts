@@ -29,10 +29,12 @@ export interface LivePrice {
   price: number;
   conf: number;
   publishTime: number;
+  /** Read from Pyth's on-chain account, which updates less often than Hermes. */
+  onChain: boolean;
 }
 
 /**
- * SOL/USD from Pyth Hermes (through /api/price), refreshed every 2 seconds.
+ * SOL/USD from Pyth (through /api/price), refreshed every 2 seconds.
  * While the feed is failing it says why and polls every 10 seconds instead.
  */
 export function useSolPrice(feedId = SOL_USD_FEED_ID) {
@@ -50,7 +52,7 @@ export function useSolPrice(feedId = SOL_USD_FEED_ID) {
         if (stop) return;
         if (x) {
           const scale = 10 ** x.expo;
-          setP({ price: Number(x.price) * scale, conf: Number(x.conf) * scale, publishTime: x.publish_time });
+          setP({ price: Number(x.price) * scale, conf: Number(x.conf) * scale, publishTime: x.publish_time, onChain: j.source === "onchain" });
           setError(null);
         } else {
           failed = true;

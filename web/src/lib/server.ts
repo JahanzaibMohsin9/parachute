@@ -2,8 +2,9 @@
 import "server-only";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { Keypair } from "@solana/web3.js";
+import { Connection, Keypair } from "@solana/web3.js";
 import { DEFAULT_PRICING, realizedVol, type PricingParams } from "@parachute/sdk";
+import { fetchOnChainPrices } from "@parachute/sdk/pyth";
 
 function loadKeypair(jsonEnv: string | undefined, pathEnv: string | undefined): Keypair | null {
   const raw = jsonEnv?.trim()
@@ -110,6 +111,53 @@ export interface HermesLatest {
 export class HermesError extends Error {
   constructor(public status: number) {
     super(`Hermes ${status}`);
+  }
+}
+
+/** A live price: Hermes' shape, plus where it came from. With "onchain" there is no update to post. */
+export interface LivePriceResponse extends HermesLatest {
+  source: "hermes" | "onchain";
+}
+
+/** A sponsored on-chain price older than this is treated as an outage. */
+const MAX_ONCHAIN_AGE_SECS = 120;
+let hermesDeniedUntil = 0;
+let onChainCache: { feed: string; at: number; value: Promise<LivePriceResponse> } | null = null;
+
+/**
+ * The live price from Hermes, or from Pyth's sponsored on-chain account when
+ * Hermes can't serve it (no key, a plan without this feed, an outage). After a
+ * 401/403 Hermes is tried again every 5 minutes, so access that comes back is
+ * picked up without a deploy.
+ */
+export async function livePrice(feedId: string): Promise<LivePriceResponse> {
+  let hermesErr: unknown;
+  if (Date.now() >= hermesDeniedUntil) {
+    try {
+      return { ...(await latestHermes(feedId)), source: "hermes" };
+    } catch (e) {
+      hermesErr = e;
+      if (e instanceof HermesError && (e.status === 401 || e.status === 403)) hermesDeniedUntil = Date.now() + 300_000;
+    }
+  }
+  const feed = feedId.replace(/^0x/, "").toLowerCase();
+  if (!onChainCache || onChainCache.feed !== feed || Date.now() - onChainCache.at > 2_000) {
+    const value = fetchOnChainPrices(new Connection(rpcUrl(), "confirmed"), feed).then((all): LivePriceResponse => {
+      const p = all.reduce((a, b) => (b.publishTime > a.publishTime ? b : a));
+      if (Date.now() / 1000 - p.publishTime > MAX_ONCHAIN_AGE_SECS) throw new Error("Pyth's on-chain price is out of date");
+      return {
+        source: "onchain",
+        parsed: [{ id: feed, price: { price: p.price.toString(), conf: p.conf.toString(), expo: p.expo, publish_time: p.publishTime } }],
+        binary: { encoding: "base64", data: [] },
+      };
+    });
+    onChainCache = { feed, at: Date.now(), value };
+    value.catch(() => (onChainCache = null));
+  }
+  try {
+    return await onChainCache.value;
+  } catch (e) {
+    throw hermesErr ?? e;
   }
 }
 

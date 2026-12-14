@@ -13,6 +13,11 @@
 // wick it didn't see live still pays, as long as the cover's grace period
 // hasn't ended.
 //
+// It also watches Pyth's sponsored on-chain price accounts, which need no API
+// key: in streaming mode when the Hermes stream is silent, and in sweep mode for
+// KEEPER_WATCH_SECS. Those accounts are refreshed every few tens of seconds, so a
+// wick shorter than that can only be caught through Hermes or Benchmarks.
+//
 // Two modes:
 // - streaming (default): runs continuously and pays a touch within seconds;
 // - sweep (KEEPER_ONCE=1): checks every second since the last sweep, pays any
@@ -24,7 +29,7 @@
 // Env: RPC_URL, KEEPER_KEYPAIR (path to a JSON secret key), HERMES_URL,
 //      HERMES_API_KEY (also used for Benchmarks), BENCHMARKS_URL, PRIORITY_MICROLAMPORTS,
 //      DRY_RUN=1, KEEPER_STATE (default .keeper-state.json), BACKFILL_MAX_SECS (default 3600),
-//      KEEPER_ONCE=1
+//      KEEPER_ONCE=1, KEEPER_WATCH_SECS (sweep mode, default 0)
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Agent as HttpAgent } from "node:http";
@@ -49,7 +54,7 @@ import {
   fromPythUnits,
   type PolicyAccount,
 } from "@parachute/sdk";
-import { buildTriggerTxs, hermes, signAndSendInOrder, type SignerWallet } from "@parachute/sdk/pyth";
+import { buildTriggerTxs, fetchOnChainPrices, hermes, signAndSendInOrder, type PriceSource, type SignerWallet } from "@parachute/sdk/pyth";
 import bs58 from "bs58";
 
 const RPC_URL = process.env.RPC_URL ?? "https://api.devnet.solana.com";
@@ -62,6 +67,7 @@ const fromCaller = (p: string) => path.resolve(process.env.INIT_CWD ?? process.c
 const STATE_PATH = fromCaller(process.env.KEEPER_STATE ?? ".keeper-state.json");
 const BACKFILL_MAX_SECS = Number(process.env.BACKFILL_MAX_SECS ?? 3_600);
 const ONCE = process.env.KEEPER_ONCE === "1";
+const WATCH_SECS = Number(process.env.KEEPER_WATCH_SECS ?? 0);
 
 const keypairPath = process.env.KEEPER_KEYPAIR;
 if (!keypairPath) throw new Error("Set KEEPER_KEYPAIR to a JSON secret key file");
@@ -142,7 +148,7 @@ async function refreshPolicies() {
 const touched = (p: PolicyAccount, price: bigint) =>
   p.side === 0 ? price <= p.triggerPrice : price >= p.triggerPrice;
 
-async function trigger(key: string, p: PolicyAccount, updateData: string, price: bigint, publishTime: number) {
+async function trigger(key: string, p: PolicyAccount, source: PriceSource, price: bigint, publishTime: number) {
   inFlight.add(key);
   const human = fromPythUnits(price, p.expo).toFixed(4);
   log(`TOUCH ${key.slice(0, 8)}…: price ${human} at ${publishTime} vs trigger ${fromPythUnits(p.triggerPrice, p.expo)}`);
@@ -152,7 +158,7 @@ async function trigger(key: string, p: PolicyAccount, updateData: string, price:
     const txs = await buildTriggerTxs({
       connection,
       wallet,
-      updateData,
+      ...source,
       feedId,
       policy: new PublicKey(key),
       policyOwner: p.owner,
@@ -204,16 +210,30 @@ const confOk = (price: bigint, conf: bigint) => price > 0n && conf * 10_000n <= 
 
 function onPrice(price: bigint, conf: bigint, publishTime: number, updateData: string) {
   if (publishTime > lastSeen) lastSeen = publishTime;
+  checkPrice(price, conf, publishTime, { updateData });
+}
+
+function checkPrice(price: bigint, conf: bigint, publishTime: number, source: PriceSource) {
   if (!confOk(price, conf)) return; // would fail with LowConfidence: wait for the next price
   for (const [key, p] of active) {
     if (inFlight.has(key) || (retry.get(key)?.at ?? 0) > Date.now()) continue;
     if (publishTime < p.startTs || publishTime > p.expiryTs) continue;
     if (touched(p, price)) {
-      const t = trigger(key, p, updateData, price, publishTime);
+      const t = trigger(key, p, source, price, publishTime);
       pending.add(t);
       void t.finally(() => pending.delete(t));
     }
   }
+}
+
+/**
+ * One look at Pyth's on-chain accounts. It doesn't move `lastSeen`: it samples
+ * the price rather than covering every second, so those seconds still need a
+ * Benchmarks check when that is available.
+ */
+async function checkOnChain() {
+  if (active.size === 0) return;
+  for (const p of await fetchOnChainPrices(connection, feedId)) checkPrice(p.price, p.conf, p.publishTime, { priceUpdate: p.account });
 }
 
 /**
@@ -235,8 +255,9 @@ async function backfill(from: number, to: number) {
   const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
   let checked = 0;
   let missing = 0;
+  let denied = false;
   // A window [t, t + 60] holds 61 seconds.
-  for (let t = from; t <= to; t += 61) {
+  for (let t = from; t <= to && !denied; t += 61) {
     const span = Math.max(1, Math.min(60, to - t));
     let done = false;
     for (let attempt = 1; attempt <= 8 && !done; attempt++) {
@@ -248,6 +269,12 @@ async function backfill(from: number, to: number) {
         if (r.status === 404) {
           missing += span + 1; // nothing published in this window
           done = true;
+          break;
+        }
+        if (r.status === 401 || r.status === 403) {
+          // No access to this feed: retrying won't help. Leave these seconds for a later sweep.
+          log(`Benchmarks ${r.status}: ${(await r.text()).slice(0, 160)}`);
+          denied = true;
           break;
         }
         if (!r.ok) {
@@ -270,13 +297,15 @@ async function backfill(from: number, to: number) {
       }
     }
     if (!done) {
-      missing += span + 1;
+      missing += denied ? to - t + 1 : span + 1;
       needRecheck(t);
     }
     await sleep(250);
   }
   log(`backfill done: ${checked} prices checked${missing ? `, ${missing}s unavailable` : ""}`);
 }
+
+let lastStreamed = 0;
 
 async function stream() {
   const es = await client.getPriceUpdatesStream([feedId], { encoding: "base64", parsed: true });
@@ -290,6 +319,7 @@ async function stream() {
       const parsed = d.parsed?.[0];
       if (!parsed) return;
       const t: number = parsed.price.publish_time;
+      lastStreamed = Date.now();
       // Cover the seconds missed while disconnected or offline.
       if (!gapChecked) {
         gapChecked = true;
@@ -315,6 +345,16 @@ async function sweep() {
   const from = lastSeen ? lastSeen + 1 : to - BACKFILL_MAX_SECS;
   if (from > to) return log("nothing new to check");
   await backfill(from, to);
+  const until = Date.now() + WATCH_SECS * 1_000;
+  for (let i = 1; Date.now() < until; i++) {
+    try {
+      if (i % 5 === 0) await refreshPolicies(); // pick up cover bought during this sweep
+      await checkOnChain();
+    } catch (e) {
+      log("on-chain price check failed:", why(e));
+    }
+    await new Promise((r) => setTimeout(r, 3_000));
+  }
   await Promise.allSettled([...pending]);
   await expireFinished();
   lastSeen = recheckFrom !== null ? Math.max(from - 1, recheckFrom - 1) : to;
@@ -347,6 +387,10 @@ async function main() {
   setInterval(() => log(`watching ${active.size} active policies; last price ${Math.floor(Date.now() / 1000) - lastSeen}s ago`), 300_000);
   setInterval(() => void expireFinished(), 60_000);
   setInterval(saveState, 10_000);
+  // Hermes silent (no access, an outage): fall back to the on-chain price.
+  setInterval(() => {
+    if (Date.now() - lastStreamed > 15_000) void checkOnChain().catch((e) => log("on-chain price check failed:", why(e)));
+  }, 3_000);
   await stream();
 }
 

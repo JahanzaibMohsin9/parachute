@@ -5,6 +5,9 @@ export const PROGRAM_ID = new PublicKey("E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3
 /** Pyth Solana Receiver: owns every PriceUpdateV2 account. */
 export const PYTH_RECEIVER_PROGRAM_ID = new PublicKey("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
 
+/** Pyth push oracle: its PDAs hold the prices Pyth's sponsors keep updated on-chain. */
+export const PYTH_PUSH_ORACLE_PROGRAM_ID = new PublicKey("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
+
 /** Pyth SOL/USD feed id (same on every chain). */
 export const SOL_USD_FEED_ID = "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d";
 

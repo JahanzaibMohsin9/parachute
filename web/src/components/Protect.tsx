@@ -13,8 +13,9 @@ import {
   quoteFromJson,
   type QuoteJson,
 } from "@parachute/sdk";
-import { buildBuyCoverTxs, signAndSendInOrder } from "@parachute/sdk/pyth";
-import { CLUSTER, explorerAddr, explorerTx, pct, priceUrl, usd } from "@/lib/env";
+import { buildBuyCoverTxs, signAndSendInOrder, waitForFreshOnChainPrice } from "@parachute/sdk/pyth";
+import { CLUSTER, explorerAddr, explorerTx, pct, usd } from "@/lib/env";
+import { provablePrices } from "@/lib/price";
 import type { LivePrice, ProtocolState } from "@/lib/hooks";
 import { TxSteps, friendlyError, type Step } from "./TxSteps";
 
@@ -90,6 +91,7 @@ export function Protect({
   const [quote, setQuote] = useState<QuoteResponse | null>(null);
   const [quoteErr, setQuoteErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const [steps, setSteps] = useState<Step[]>([]);
   const [txErr, setTxErr] = useState<string | null>(null);
   const [requote, setRequote] = useState(0);
@@ -197,15 +199,13 @@ export function Protect({
     setTxErr(null);
     try {
       const q = quoteFromJson(quote.quote);
-      // Fetch a fresh Pyth update to post with the purchase.
-      const r = await fetch(priceUrl(q.feedId, true), { cache: "no-store" });
-      const updateData: string | undefined = (await r.json()).binary?.data?.[0];
-      if (!updateData) throw new Error("The price service didn't return a signed price. Try again.");
+      // A fresh Pyth update to post with the purchase, or Pyth's own on-chain account.
+      const [{ source }] = await provablePrices(connection, q.feedId);
       const usdcMint = protocol.config.usdcMint;
       const txs = await buildBuyCoverTxs({
         connection,
         wallet,
-        updateData,
+        ...source,
         quote: q,
         signature: Uint8Array.from(Buffer.from(quote.signature, "base64")),
         quoteSigner: new PublicKey(quote.quoteSigner),
@@ -214,10 +214,24 @@ export function Protect({
         buyerUsdc: getAssociatedTokenAddressSync(usdcMint, wallet.publicKey),
       });
       let buySig: string | undefined;
-      await signAndSendInOrder(connection, wallet, txs, (label, sig) => {
-        if (/^Buy/i.test(label)) buySig = sig;
-        setSteps((s) => [...s, { label, sig }]);
-      });
+      // The on-chain account must hold a recent price when the purchase lands.
+      const { priceUpdate } = source;
+      const waitForPrice = priceUpdate
+        ? async () => {
+            setWaiting(true);
+            await waitForFreshOnChainPrice(connection, priceUpdate, q.feedId).finally(() => setWaiting(false));
+          }
+        : undefined;
+      await signAndSendInOrder(
+        connection,
+        wallet,
+        txs,
+        (label, sig) => {
+          if (/^Buy/i.test(label)) buySig = sig;
+          setSteps((s) => [...s, { label, sig }]);
+        },
+        waitForPrice,
+      );
       setBought({
         policy: policyPda(wallet.publicKey, q.nonce),
         sig: buySig,
@@ -302,7 +316,7 @@ export function Protect({
           </div>
         )}
         <button className="primary" disabled={!quote?.quote || busy || !!usdcShort || !!solShort} onClick={buy}>
-          {busy ? "Protecting…" : quote?.quote ? `Protect for ${usd(quote.premiumUsd)}` : "Protect position"}
+          {waiting ? "Waiting for a fresh Pyth price…" : busy ? "Protecting…" : quote?.quote ? `Protect for ${usd(quote.premiumUsd)}` : "Protect position"}
         </button>
       </>
     );
@@ -423,8 +437,9 @@ export function Protect({
       {action}
       <TxSteps steps={steps} error={txErr} />
       <p className="muted small">
-        Your wallet signs once. Then the app posts a verified Pyth price on-chain, buys the cover, and reclaims the
-        temporary accounts&apos; rent.
+        {price?.onChain
+          ? "Your wallet signs once. Then the app waits for the next verified price in Pyth's on-chain account (usually under a minute) and buys the cover. Payouts use that account too right now, so a wick that comes and goes between its updates may not pay."
+          : "Your wallet signs once. Then the app posts a verified Pyth price on-chain, buys the cover, and reclaims the temporary accounts' rent."}
       </p>
     </section>
   );

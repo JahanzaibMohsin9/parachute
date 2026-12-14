@@ -12,7 +12,7 @@
 | Status | Live on devnet: program [`E7qgcz…FxJf`](https://explorer.solana.com/address/E7qgczEZw2PqkaKGxVRRoiysrcMW5dmVqScoYv3WFxJf?cluster=devnet), web app on Vercel, keeper paying touches against real Pyth prices (a scheduled sweep, [below](#the-keeper)) |
 | Demo video | [youtu.be/xQjngR_6MAM](https://youtu.be/xQjngR_6MAM) (2:49) |
 | Proof | 5 covers paid out automatically on real SOL price moves, most within ~5–6 seconds of the Pyth update ([below](#proof-it-works)) |
-| Tests | 34 passing: 12 Rust unit tests, 9 SDK tests, 13 end-to-end tests against the compiled program |
+| Tests | 38 passing: 12 Rust unit tests, 13 SDK tests, 13 end-to-end tests against the compiled program |
 | Stack | Anchor 1.2.2 (SBPF v3), Pyth Solana Receiver 2.0, ed25519 precompile, TypeScript SDK, Next.js 16 |
 
 ## The problem
@@ -142,6 +142,7 @@ The program assumes the quote server, the keeper and every caller may be wrong o
 
 It is built to keep paying through real-world failures:
 
+- **It works without a Pyth API key.** If Hermes or Benchmarks refuse or fail, the app and the keeper use Pyth's [sponsored price accounts](sdk/src/pyth.ts) on Solana instead. The program checks them exactly like a price we post: same owner, full verification, feed, confidence and age.
 - **Missed seconds are recovered.** After a restart or a dropped stream it re-checks every second it missed (up to an hour) using Pyth Benchmarks, which returns a signed update for each second of a one-minute window per request.
 - **Failed payouts are retried** with backoff on the next touching price, and if the Parachute transaction fails after the price was posted, the temporary price accounts are still closed and their rent reclaimed.
 - **It runs anywhere, with no special rights.** `trigger` and `expire` are permissionless, so the keeper needs only a key with a little SOL for fees (this deployment's has its own key, not the admin's), and any number of keepers can run at once.
@@ -206,6 +207,7 @@ This is a hackathon build: unaudited and capped. Known limits:
 - One market (SOL/USD). Volatility comes from exchange candles because Pyth offers no candle API; the touch itself is always settled on Pyth.
 - The quote signer is a hot key on the web server. A compromised signer could sell underpriced cover, but only within the per-policy and total liability caps.
 - A payout needs a keeper online within an hour of the touch, or before the cover's grace period ends.
+- **The devnet demo currently runs on that fallback.** After submissions closed, our Pyth API key lost access to SOL/USD, so on 14 Dec 2026 we added it to restore the demo. Those accounts update about every 15–40 seconds rather than every 400ms, so a purchase may wait for the next update, and a wick that comes and goes between two updates may not pay. With Hermes and Benchmarks access, every second is checked.
 - Basis risk: cover follows Pyth's SOL/USD price, not your venue's mark price. It can pay when your position survives, or not pay when a venue's own price wicks further than Pyth's. Set the trigger with a margin.
 
 Next:

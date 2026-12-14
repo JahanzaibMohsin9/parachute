@@ -29,7 +29,7 @@ import {
   vaultPda,
   type Quote,
 } from "@parachute/sdk";
-import { HermesError, latestHermes, pricing, quoteSigner, quoteTtlSecs, rpcUrl, volatility, walletLimits } from "@/lib/server";
+import { HermesError, livePrice, pricing, quoteSigner, quoteTtlSecs, rpcUrl, volatility, walletLimits } from "@/lib/server";
 
 export const runtime = "nodejs";
 
@@ -114,10 +114,10 @@ export async function POST(req: Request) {
       );
   }
 
-  // Live price from Pyth Hermes.
+  // Live Pyth price (Hermes, or its on-chain account as a fallback).
   let latest;
   try {
-    latest = await latestHermes(config.feedId);
+    latest = await livePrice(config.feedId);
   } catch (e) {
     return bad(`Price service error ${e instanceof HermesError ? e.status : "(unreachable)"}`, 502);
   }

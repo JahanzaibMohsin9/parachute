@@ -6,7 +6,9 @@
 # starts the next run itself; the hourly schedule restarts the chain if it
 # ever breaks (GitHub's schedules can run late). A touch is payable until 10
 # minutes after the cover ends, and every missed second is re-checked, so a
-# gap between runs loses nothing. A streaming keeper (npm run keeper) pays
+# gap between runs loses nothing. Each sweep also watches Pyth's sponsored
+# on-chain price accounts for 50 seconds (KEEPER_WATCH_SECS), which need no API
+# key and keep payouts working if Benchmarks can't be reached. A streaming keeper (npm run keeper) pays
 # within seconds.
 #
 # Secrets: KEEPER_SECRET (JSON secret key of a small fee-paying key; trigger
@@ -55,6 +57,7 @@ jobs:
           HERMES_API_KEY: ${{ secrets.HERMES_API_KEY }}
           RPC_URL: https://api.devnet.solana.com
           KEEPER_ONCE: "1"
+          KEEPER_WATCH_SECS: "50"
           KEEPER_STATE: keeper-state.json
         run: |
           umask 077

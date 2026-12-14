@@ -16,7 +16,8 @@ import {
   fromPythUnits,
 } from "@parachute/sdk";
 import { buildTriggerTxs, signAndSendInOrder } from "@parachute/sdk/pyth";
-import { explorerAddr, priceUrl, usd } from "@/lib/env";
+import { explorerAddr, usd } from "@/lib/env";
+import { provablePrices } from "@/lib/price";
 import { useNow, type LivePrice, type OwnedPolicy, type ProtocolState } from "@/lib/hooks";
 import { TxSteps, friendlyError, type Step } from "./TxSteps";
 
@@ -54,16 +55,14 @@ export function MyCover({
     setErr(null);
     try {
       const p = o.policy;
-      const r = await fetch(priceUrl(p.feedId, true), { cache: "no-store" });
-      const j = await r.json();
-      const live = BigInt(j.parsed[0].price.price);
-      const hit = p.side === 0 ? live <= p.triggerPrice : live >= p.triggerPrice;
+      const prices = await provablePrices(connection, p.feedId);
+      const hit = prices.find(({ price: live }) => (p.side === 0 ? live <= p.triggerPrice : live >= p.triggerPrice));
       if (!hit) throw new Error("The live price isn't past your trigger any more. The keeper pays automatically if it touched earlier.");
       const usdcMint = protocol.config.usdcMint;
       const txs = await buildTriggerTxs({
         connection,
         wallet,
-        updateData: j.binary.data[0],
+        ...hit.source,
         feedId: p.feedId,
         policy: o.address,
         policyOwner: p.owner,

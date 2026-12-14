@@ -30,7 +30,7 @@ import {
   policyPda,
   quoteFromJson,
 } from "../sdk/src/index.ts";
-import { buildBuyCoverTxs, buildTriggerTxs, signAndSendInOrder, type SignerWallet } from "../sdk/src/pyth.ts";
+import { buildBuyCoverTxs, buildTriggerTxs, signAndSendInOrder, fetchOnChainPrices, waitForFreshOnChainPrice, type PriceSource, type SignerWallet } from "../sdk/src/pyth.ts";
 
 const APP = process.env.APP_URL ?? "http://localhost:3007";
 // TOUCH_DEMO=<pct>: buy a cover this many percent from the price (e.g. 0.55) and
@@ -69,8 +69,11 @@ async function priceWithUpdate(feed: string) {
   const r = await fetch(`${APP}/api/price?feed=${feed}&update=1`, { cache: "no-store" });
   const j = await r.json();
   if (!r.ok) throw new Error(`/api/price: ${JSON.stringify(j)}`);
-  return j as { parsed: { price: { price: string; expo: number } }[]; binary: { data: string[] } };
+  return j as { parsed: { price: { price: string; expo: number } }[]; binary: { data: string[] }; source: string };
 }
+/** As the web app does: post the signed update, or use Pyth's on-chain account when there is none. */
+const sourceOf = async (j: Awaited<ReturnType<typeof priceWithUpdate>>, feed: string): Promise<PriceSource> =>
+  j.binary.data[0] ? { updateData: j.binary.data[0] } : { priceUpdate: (await fetchOnChainPrices(connection, feed))[0].account };
 
 async function main() {
   console.log("trader", trader.publicKey.toBase58());
@@ -118,10 +121,11 @@ async function main() {
   // 4. Buy, exactly as the Protect button does.
   const quote = quoteFromJson(q.quote);
   const fresh = await priceWithUpdate(cfg.feedId);
+  const source = await sourceOf(fresh, cfg.feedId);
   const txs = await buildBuyCoverTxs({
     connection,
     wallet,
-    updateData: fresh.binary.data[0],
+    ...source,
     quote,
     signature: Uint8Array.from(Buffer.from(q.signature, "base64")),
     quoteSigner: new PublicKey(q.quoteSigner),
@@ -129,7 +133,14 @@ async function main() {
     usdcMint,
     buyerUsdc: traderUsdc,
   });
-  await signAndSendInOrder(connection, wallet, txs, (label, sig) => console.log(`  ${label}: ${explorer(sig)}`));
+  console.log(`price source: ${fresh.source}`);
+  await signAndSendInOrder(
+    connection,
+    wallet,
+    txs,
+    (label, sig) => console.log(`  ${label}: ${explorer(sig)}`),
+    source.priceUpdate ? () => waitForFreshOnChainPrice(connection, source.priceUpdate, cfg.feedId) : undefined,
+  );
 
   const policyAddr = policyPda(trader.publicKey, quote.nonce);
   const p = decodePolicy((await connection.getAccountInfo(policyAddr))!.data);
@@ -143,11 +154,19 @@ async function main() {
   }
 
   // 5. Trigger at the live price: must be refused, since SOL is ~9% above the trigger.
+  // (The on-chain account may still hold a price from before the cover started.)
   const now = await priceWithUpdate(cfg.feedId);
+  let nowSource = await sourceOf(now, cfg.feedId);
+  while (nowSource.priceUpdate) {
+    const [latest] = await fetchOnChainPrices(connection, cfg.feedId);
+    nowSource = { priceUpdate: latest.account };
+    if (latest.publishTime >= p.startTs) break;
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
   const ttxs = await buildTriggerTxs({
     connection,
     wallet,
-    updateData: now.binary.data[0],
+    ...nowSource,
     feedId: cfg.feedId,
     policy: policyAddr,
     policyOwner: trader.publicKey,
